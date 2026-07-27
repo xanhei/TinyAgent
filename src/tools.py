@@ -1,8 +1,15 @@
 import os
 import json
+import difflib
 
 # --- root directory setup ---
 ROOT_DIR = os.path.abspath(os.getcwd())
+
+def generate_diff(old_content, new_content, file_path=""):
+    """Generates a unified diff between old and new content."""
+    old_lines = old_content.splitlines(keepends=True)
+    new_lines = new_content.splitlines(keepends=True)
+    return "".join(difflib.unified_diff(old_lines, new_lines, fromfile=f"a/{file_path}", tofile=f"b/{file_path}"))
 
 def safe_path(rel_path):
     """Resolve a path relative to ROOT_DIR and ensure it doesn't escape it."""
@@ -149,17 +156,73 @@ def run_tool_loop(client, model, messages):
                 "content": msg.content,
                 "tool_calls": [tc.model_dump() for tc in msg.tool_calls],
             })
+
+            # This will store tool messages that will be appended to `messages` later
+            # once the user feedback loop for write_file is complete.
+            tool_messages_for_model = []
+
             for tc in msg.tool_calls:
                 fn_name = tc.function.name
                 args = json.loads(tc.function.arguments or "{}")
-                print(f"  [tool call] {fn_name}({args})")
-                fn = TOOL_FUNCTIONS.get(fn_name)
-                result = fn(**args) if fn else {"error": f"Unknown tool {fn_name}"}
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": tc.id,
-                    "content": json.dumps(result),
-                })
+
+                print(f"\n  [tool call] {fn_name}({args})\n")
+
+                if fn_name == "write_file":
+                    path_to_write = args["path"]
+                    content_to_write = args["content"]
+                
+                    old_content = ""
+                    # Attempt to read the file's current content for diffing
+                    read_result = read_file(path_to_write)
+                    if not read_result.get("error"):
+                        old_content = read_result.get("content", "")
+                    else:
+                        # If file doesn't exist, old_content remains empty, which is fine for diff
+                        print(f"Note: {path_to_write} does not exist or could not be read. Proceeding with creation/full write.")
+
+                    # Generate and display diff
+                    diff_output = generate_diff(old_content, content_to_write, path_to_write)
+                    if diff_output:
+                        print("--- Proposed Change (Diff) ---")
+                        print(diff_output)
+                        print("----------------------------")
+                    else:
+                        if old_content == "":
+                            print(f"File {path_to_write} will be created with provided content.")
+                        else:
+                            print(f"No effective change for {path_to_write} (content is identical).")
+
+                    # Await user approval
+                    user_feedback = input("Apply this change? (yes/no): ").lower()
+                    if user_feedback == "yes":
+                        # Execute the actual write_file if approved
+                        actual_result = write_file(path_to_write, content_to_write)
+                        tool_messages_for_model.append({
+                            "role": "tool",
+                            "tool_call_id": tc.id,
+                            "content": json.dumps({"status": "success", "message": f"File {path_to_write} written successfully."}),
+                        })
+                        print(f"  [tool result] File {path_to_write} written.")
+                    else:
+                        tool_messages_for_model.append({
+                            "role": "tool",
+                            "tool_call_id": tc.id,
+                            "content": json.dumps({"status": "rejected", "message": "User rejected the file write."}),
+                        })
+                        print(f"  [tool result] File write to {path_to_write} rejected by user.")
+                else:
+                    # Execute other tools directly as before
+                    fn = TOOL_FUNCTIONS.get(fn_name)
+                    result = fn(**args) if fn else {"error": f"Unknown tool {fn_name}"}
+                    tool_messages_for_model.append({
+                        "role": "tool",
+                        "tool_call_id": tc.id,
+                        "content": json.dumps(result),
+                    })
+                    print(f"  [tool result] {json.dumps(result)}")
+        
+            # Now append all collected tool messages to the main messages list
+            messages.extend(tool_messages_for_model)
             continue  # loop again so the model can use the tool results
 
         # no tool calls -> final answer
