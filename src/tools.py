@@ -1,7 +1,7 @@
 import json
 import os # Keep os for os.path.join
 
-from src.workflow import generate_diff, safe_path, MAIN_ROOT_DIR, revert_all_changes
+from src.workflow import generate_diff, safe_path, MAIN_ROOT_DIR, revert_all_changes, propose_task_completion
 from src.interaction import _handle_write_file_user_interaction # Import the new function
 
 # --- tool implementations ---
@@ -101,6 +101,17 @@ TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "propose_task_completion",
+            "description": "Call this when you believe the current task assigned by the user is complete and you are awaiting final confirmation. Do not call this if you are waiting for more information or further instructions.",
+            "parameters": {
+                "type": "object",
+                "properties": {}, # No parameters needed for this function
+            },
+        },
+    },
 ]
 
 TOOL_FUNCTIONS = {
@@ -108,6 +119,7 @@ TOOL_FUNCTIONS = {
     "read_file": read_file,
     "write_file": write_file,
     "revert_all_changes": revert_all_changes,
+    "propose_task_completion": propose_task_completion,
 }
 
 # main tool loop
@@ -198,4 +210,4 @@ def run_tool_loop(client, model, messages, assistant="AI"): # Added 'assistant' 
 
         # no tool calls -> final answer
         messages.append({"role": "assistant", "content": msg.content})
-        return msg.content
+        return msg.content # Returns the final text reply from the model

@@ -69,3 +69,10 @@ def revert_all_changes():
         return {"status": "error", "message": "Some files failed to revert.", "details": errors, "reverted_files": reverted_files}
     
     return {"status": "success", "message": "All changes reverted successfully to session start.", "reverted_files": reverted_files}
+
+def propose_task_completion():
+    """
+    Called by the agent to indicate it believes the current task is complete.
+    This informs the user that the agent thinks the task is done and awaits confirmation.
+    """
+    return {"status": "success", "message": "Agent believes the task is complete and awaits user confirmation."}
