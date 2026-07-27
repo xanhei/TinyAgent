@@ -1,6 +1,7 @@
 import os
 import shutil
-from src.tools import run_tool_loop, SESSION_DIR, MAIN_ROOT_DIR, delete_session_dir
+from src.tools import run_tool_loop
+from src.workflow import SESSION_DIR, MAIN_ROOT_DIR, delete_session_dir
 
 def run_chat_loop(client, model, assistant):
     """Interactive terminal chat loop with streaming responses."""
@@ -12,8 +13,10 @@ def run_chat_loop(client, model, assistant):
         "Limit your `write_file` changes to approximately 20-30 lines of code at a time. "
         "After using `write_file`, indicate that you are done with this increment and await feedback. "
         "Break down larger tasks into smaller, self-contained `write_file` calls. "
-        "If at any point you are unsure about the task, require more information, "
-        "or need clarification, please ask a concise clarifying question. "
+        "First, use `list_directory` to explore the codebase. Then, use `read_file` "
+        "on relevant files to gather context. If you cannot find relevant information, "
+        "or are unsure about the task, require more information, or need clarification, "
+        "please ask a concise clarifying question from the user to be pointed in the right direction. "
         "Avoid making assumptions or proceeding blindly when in doubt."
     )
 
@@ -66,7 +69,7 @@ def run_chat_loop(client, model, assistant):
                 break
 
             messages.append({"role": "user",  "content": user_input })
-            reply = run_tool_loop(client, model, messages)
+            reply = run_tool_loop(client, model, messages, assistant=assistant) # Pass assistant name
             print(f"\n{assistant}: {reply}\n")
     finally:
         delete_session_dir()
