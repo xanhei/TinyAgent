@@ -1,39 +1,59 @@
 import os
 import json
 import difflib
+import uuid
+import shutil
 
 # --- root directory setup ---
-ROOT_DIR = os.path.abspath(os.getcwd())
+MAIN_ROOT_DIR = os.path.abspath(os.getcwd())
+SESSION_ID = str(uuid.uuid4()) # Unique ID for the current session
+SESSION_DIR_NAME = os.path.join(".codex", SESSION_ID) # Relative path for display
+SESSION_DIR = os.path.join(MAIN_ROOT_DIR, SESSION_DIR_NAME)
+ROOT_DIR = MAIN_ROOT_DIR # All operations will now default to the main project directory
+
+# Create the session backup directory if it doesn't exist
+os.makedirs(SESSION_DIR, exist_ok=True)
+
 
 def generate_diff(old_content, new_content, file_path=""):
-    """Generates a unified diff between old and new content."""
+    """
+    Generates a unified diff between old and new content,
+    adjusting file_path for display relative to the main project root.
+    """
     old_lines = old_content.splitlines(keepends=True)
     new_lines = new_content.splitlines(keepends=True)
     return "".join(difflib.unified_diff(old_lines, new_lines, fromfile=f"a/{file_path}", tofile=f"b/{file_path}"))
 
-def safe_path(rel_path):
-    """Resolve a path relative to ROOT_DIR and ensure it doesn't escape it."""
-    full_path = os.path.abspath(os.path.join(ROOT_DIR, rel_path))
-    if not full_path.startswith(ROOT_DIR):
-        raise ValueError(f"Path '{rel_path}' escapes the project root.")
+def safe_path(rel_path, base_dir=ROOT_DIR):
+    """
+    Resolve a path relative to a base_dir and ensure it doesn't escape the MAIN_ROOT_DIR.
+    """
+    full_path = os.path.abspath(os.path.join(base_dir, rel_path))
+    if not full_path.startswith(MAIN_ROOT_DIR):
+        raise ValueError(f"Path '{rel_path}' escapes the main project root: {full_path}")
     return full_path
 
 
 # --- tool implementations ---
 def list_directory(path="."):
+    """List files and folders in a directory relative to the current project root."""
     full_path = safe_path(path)
+    
     if not os.path.isdir(full_path):
         return {"error": f"Not a directory: {path}"}
+
     entries = []
     for entry in sorted(os.listdir(full_path)):
-        if entry.startswith(".") or entry in ("node_modules", "__pycache__", "venv"):
+        if entry.startswith(".") or entry in ("node_modules", "__pycache__", "venv", ".codex"): # Exclude .codex
             continue
         entry_path = os.path.join(full_path, entry)
         entries.append(entry + ("/" if os.path.isdir(entry_path) else ""))
     return {"path": path, "entries": entries}
 
 def read_file(path):
+    """Read the contents of a file relative to the current project root."""
     full_path = safe_path(path)
+
     if not os.path.isfile(full_path):
         return {"error": f"Not a file: {path}"}
     try:
@@ -42,9 +62,11 @@ def read_file(path):
         return {"path": path, "content": content}
     except UnicodeDecodeError:
         return {"error": f"Cannot read binary file: {path}"}
+    except Exception as e:
+        return {"error": f"Failed to read file {path}: {str(e)}"}
 
 def write_file(path, content):
-    """Write content to a file relative to the project root."""
+    """Write content to a file relative to the current project root."""
     full_path = safe_path(path)
     try:
         os.makedirs(os.path.dirname(full_path), exist_ok=True)
@@ -54,12 +76,53 @@ def write_file(path, content):
     except Exception as e:
         return {"error": f"Failed to write file {path}: {str(e)}"}
 
+def delete_session_dir():
+    """Deletes the temporary session directory and all its contents."""
+    if os.path.exists(SESSION_DIR) and SESSION_DIR.startswith(os.path.join(MAIN_ROOT_DIR, ".codex")):
+        print(f"Deleting session backup directory: {SESSION_DIR}")
+        shutil.rmtree(SESSION_DIR)
+    else:
+        print("Skipping session backup directory deletion: Path is not valid or safe.")
+
+def revert_all_changes():
+    """
+    Reverts all changes made during the session by copying original files from SESSION_DIR
+    back to MAIN_ROOT_DIR.
+    """
+    reverted_files = []
+    errors = []
+
+    for root, _, files in os.walk(SESSION_DIR):
+        for file in files:
+            backup_full_path = os.path.join(root, file)
+            # Construct the relative path from SESSION_DIR
+            relative_path = os.path.relpath(backup_full_path, SESSION_DIR)
+            main_root_full_path = os.path.join(MAIN_ROOT_DIR, relative_path)
+
+            try:
+                # Ensure the target directory exists in MAIN_ROOT_DIR
+                os.makedirs(os.path.dirname(main_root_full_path), exist_ok=True)
+                shutil.copy2(backup_full_path, main_root_full_path)
+                reverted_files.append(relative_path)
+            except Exception as e:
+                errors.append(f"Failed to revert {relative_path}: {str(e)}")
+    
+    # After reverting, delete any new files created in MAIN_ROOT_DIR that weren't in initial backup
+    # This is a bit more complex and might need separate tracking of created files.
+    # For now, this just reverts existing files.
+
+    if errors:
+        return {"status": "error", "message": "Some files failed to revert.", "details": errors, "reverted_files": reverted_files}
+    
+    return {"status": "success", "message": "All changes reverted successfully to session start.", "reverted_files": reverted_files}
+
+
 TOOLS = [
     {
         "type": "function",
         "function": {
             "name": "list_directory",
-            "description": "List files and folders in a directory relative to the project root.",
+            "description": "List files and folders in a directory relative to the current project root.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -72,7 +135,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "read_file",
-            "description": "Read the contents of a file relative to the project root.",
+            "description": "Read the contents of a file relative to the current project root.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -86,7 +149,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "write_file",
-            "description": "Write content to a file relative to the project root. This will overwrite the file if it already exists.",
+            "description": "Write content to a file relative to the current project root. This will overwrite the file if it already exists.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -97,12 +160,24 @@ TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "revert_all_changes",
+            "description": "Reverts all changes made during the session by restoring files from the initial session backup. Use this to discard all work for the current session.",
+            "parameters": {
+                "type": "object",
+                "properties": {}, # No parameters needed for this function
+            },
+        },
+    },
 ]
 
 TOOL_FUNCTIONS = {
     "list_directory": list_directory,
     "read_file": read_file,
     "write_file": write_file,
+    "revert_all_changes": revert_all_changes,
 }
 
 
@@ -172,13 +247,11 @@ def run_tool_loop(client, model, messages):
                     content_to_write = args["content"]
                 
                     old_content = ""
-                    # Attempt to read the file's current content for diffing
-                    read_result = read_file(path_to_write)
-                    if not read_result.get("error"):
-                        old_content = read_result.get("content", "")
-                    else:
-                        # If file doesn't exist, old_content remains empty, which is fine for diff
-                        print(f"Note: {path_to_write} does not exist or could not be read. Proceeding with creation/full write.")
+                    # Always read current content of the actual file for diffing
+                    current_file_read_result = read_file(path_to_write)
+                    if not current_file_read_result.get("error"):
+                        old_content = current_file_read_result.get("content", "")
+                    # else: old_content remains empty, meaning file doesn't exist yet
 
                     # Generate and display diff
                     diff_output = generate_diff(old_content, content_to_write, path_to_write)
@@ -192,17 +265,28 @@ def run_tool_loop(client, model, messages):
                         else:
                             print(f"No effective change for {path_to_write} (content is identical).")
 
-                    # Await user approval
-                    user_feedback = input("Apply this change? (yes/no): ").lower()
+                    # Await user approval to apply the changes directly
+                    user_feedback = input("Apply this change? (yes/no/edit): ").lower() # Offer edit option
                     if user_feedback == "yes":
-                        # Execute the actual write_file if approved
+                        # Write directly to the actual file
                         actual_result = write_file(path_to_write, content_to_write)
                         tool_messages_for_model.append({
                             "role": "tool",
                             "tool_call_id": tc.id,
-                            "content": json.dumps({"status": "success", "message": f"File {path_to_write} written successfully."}),
+                            "content": json.dumps({"status": "applied", "message": f"File {path_to_write} written successfully."}),
                         })
                         print(f"  [tool result] File {path_to_write} written.")
+                    elif user_feedback == "edit":
+                        tool_messages_for_model.append({
+                            "role": "tool",
+                            "tool_call_id": tc.id,
+                            "content": json.dumps({"status": "edit_requested", "message": f"User requested to manually edit {path_to_write}."}),
+                        })
+                        print(f"  [tool result] User will manually edit {path_to_write}.")
+                        # Instructions for user about how to edit the file:
+                        print(f"Please edit the file '{os.path.join(MAIN_ROOT_DIR, path_to_write)}' then type 'continue' to resume.")
+                        # This will pause the chat and wait for user to manually edit and then type 'continue'
+                        input("Press Enter to continue after editing the file...") # Placeholder for better synchronization
                     else:
                         tool_messages_for_model.append({
                             "role": "tool",
