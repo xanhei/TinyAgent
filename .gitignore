@@ -1,2 +1,3 @@
 old
 src/__pycache__
+*.sh

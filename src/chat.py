@@ -3,9 +3,10 @@ from src.tools import run_tool_loop
 def run_chat_loop(client, model, assistant):
     """Interactive terminal chat loop with streaming responses."""
     SYSTEM_PROMPT = (
-        "You are a coding assistant with read-only access to a codebase via the "
-        "list_directory and read_file tools. Use them to explore and understand "
-        "the project before answering questions about it."
+        "You are a coding assistant with access to a codebase via the "
+        "list_directory, read_file, and write_file tools. "
+        "Use them to explore, understand, and propose changes to the project. "
+        "When you are asked to make a change, use the write_file tool to modify the code."
     )
 
     messages = [{"role": "system", "content": SYSTEM_PROMPT}]

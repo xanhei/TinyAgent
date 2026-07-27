@@ -36,6 +36,17 @@ def read_file(path):
     except UnicodeDecodeError:
         return {"error": f"Cannot read binary file: {path}"}
 
+def write_file(path, content):
+    """Write content to a file relative to the project root."""
+    full_path = safe_path(path)
+    try:
+        os.makedirs(os.path.dirname(full_path), exist_ok=True)
+        with open(full_path, "w", encoding="utf-8") as f:
+            f.write(content)
+        return {"path": path, "status": "success"}
+    except Exception as e:
+        return {"error": f"Failed to write file {path}: {str(e)}"}
+
 TOOLS = [
     {
         "type": "function",
@@ -64,11 +75,27 @@ TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "write_file",
+            "description": "Write content to a file relative to the project root. This will overwrite the file if it already exists.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Relative path to the file"},
+                    "content": {"type": "string", "description": "The content to write to the file"}
+                },
+                "required": ["path", "content"],
+            },
+        },
+    },
 ]
 
 TOOL_FUNCTIONS = {
     "list_directory": list_directory,
     "read_file": read_file,
+    "write_file": write_file,
 }
 
 
@@ -76,12 +103,44 @@ TOOL_FUNCTIONS = {
 def run_tool_loop(client, model, messages):
     """Handles back-and-forth tool calls until the model produces a final text reply."""
     while True:
-        response = client.chat.completions.create(
+        # Instead of directly calling client.chat.completions.create,
+        # we'll use a streaming approach for better UX with write_file
+        stream = client.chat.completions.create(
             model=model,
             messages=messages,
             tools=TOOLS,
+            stream=True, # Enable streaming
         )
-        msg = response.choices[0].message
+
+        msg = next(stream).choices[0].message
+        full_content = ""
+        tool_calls = []
+
+        # Process the initial message and stream subsequent chunks
+        if msg.tool_calls:
+            tool_calls.extend(msg.tool_calls)
+        if msg.content:
+            full_content += msg.content if msg.content else ""
+
+        for chunk in stream:
+            delta = chunk.choices[0].delta
+            if delta.tool_calls:
+                # Aggregate tool calls
+                for new_tc in delta.tool_calls:
+                    if new_tc.index is not None and new_tc.index < len(tool_calls):
+                        # Append to existing tool_call
+                        if new_tc.function.name:
+                            tool_calls[new_tc.index].function.name += new_tc.function.name
+                        if new_tc.function.arguments:
+                            tool_calls[new_tc.index].function.arguments += new_tc.function.arguments
+                    else:
+                        tool_calls.append(new_tc)
+            if delta.content:
+                full_content += delta.content
+
+        # Reconstruct the message object with aggregated content and tool calls
+        msg.content = full_content
+        msg.tool_calls = tool_calls
 
         if msg.tool_calls:
             # record the assistant's tool-call turn
