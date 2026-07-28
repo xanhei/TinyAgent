@@ -2,12 +2,12 @@ import sys
 
 from src.client import get_client, model, assistant
 from src.chat import run_chat_loop
-from src.tools import ROOT_DIR
+from src.workflow import MAIN_ROOT_DIR
 
 
 def main():
     print(f"Using model: {model}\n")
-    print(f"Project root: {ROOT_DIR}\n")
+    print(f"Project root: {MAIN_ROOT_DIR}\n")
 
     client = get_client()
     run_chat_loop(client, model, assistant)

@@ -1,7 +1,8 @@
 import json
 import os # Keep os for os.path.join
+from openai import OpenAI # Import client class if needed for dynamic client creation, though client is passed
 
-from src.workflow import generate_diff, safe_path, MAIN_ROOT_DIR, revert_all_changes, propose_task_completion, linter
+from src.workflow import safe_path, revert_all_changes, propose_task_completion, run_command, linter, read_file, write_file # Tools moved to workflow
 from src.interaction import _handle_write_file_user_interaction # Import the new function
 
 # --- tool implementations ---
@@ -19,32 +20,6 @@ def list_directory(path="."):
         entry_path = os.path.join(full_path, entry)
         entries.append(entry + ("/" if os.path.isdir(entry_path) else ""))
     return {"path": path, "entries": entries}
-
-def read_file(path):
-    """Read the contents of a file relative to the current project root."""
-    full_path = safe_path(path)
-
-    if not os.path.isfile(full_path):
-        return {"error": f"Not a file: {path}"}
-    try:
-        with open(full_path, "r", encoding="utf-8") as f:
-            content = f.read()
-        return {"path": path, "content": content}
-    except UnicodeDecodeError:
-        return {"error": f"Cannot read binary file: {path}"}
-    except Exception as e:
-        return {"error": f"Failed to read file {path}: {str(e)}"}
-
-def write_file(path, content):
-    """Write content to a file relative to the current project root."""
-    full_path = safe_path(path)
-    try:
-        os.makedirs(os.path.dirname(full_path), exist_ok=True)
-        with open(full_path, "w", encoding="utf-8") as f:
-            f.write(content)
-        return {"path": path, "status": "success"}
-    except Exception as e:
-        return {"error": f"Failed to write file {path}: {str(e)}"}
 
 
 TOOLS = [
@@ -128,44 +103,6 @@ TOOLS = [
     },
 ]
 
-# --- new tool implementation ---
-def run_command(command: str):
-    """
-    Executes a shell command and captures its stdout and stderr.
-    This tool should be used carefully as it allows execution of arbitrary commands.
-    """
-    import subprocess
-    try:
-        # Using subprocess.run for better control and capturing output
-        # For simplicity, let's assume `sh` is available or similar shell.
-        # This will need to be robust based on the execution environment.
-        result = subprocess.run(
-            command,
-            shell=True,
-            capture_output=True,
-            text=True, # Decode stdout/stderr as text
-            cwd=MAIN_ROOT_DIR, # Run commands from the project root
-            check=True # Raise an exception for non-zero exit codes
-        )
-        return {
-            "success": True,
-            "stdout": result.stdout,
-            "stderr": result.stderr,
-        }
-    except subprocess.CalledProcessError as e:
-        return {
-            "success": False,
-            "stdout": e.stdout,
-            "stderr": e.stderr,
-            "error": f"Command failed with exit code {e.returncode}"
-        }
-    except Exception as e:
-        return {
-            "success": False,
-            "stdout": "",
-            "stderr": str(e),
-            "error": f"Failed to execute command: {str(e)}"
-        }
 
 TOOL_FUNCTIONS = {
     "list_directory": list_directory,
@@ -173,7 +110,7 @@ TOOL_FUNCTIONS = {
     "write_file": write_file,
     "revert_all_changes": revert_all_changes,
     "propose_task_completion": propose_task_completion,
-    "run_command": run_command, # Add the new tool
+    "run_command": run_command,
 }
 
 # main tool loop
@@ -189,33 +126,49 @@ def run_tool_loop(client, model, messages, assistant="AI"): # Added 'assistant' 
             stream=True, # Enable streaming
         )
 
-        msg = next(stream).choices[0].message
         full_content = ""
         tool_calls = []
-
-        # Process the initial message and stream subsequent chunks
-        if msg.tool_calls:
-            tool_calls.extend(msg.tool_calls)
-        if msg.content:
-            full_content += msg.content if msg.content else ""
-
+        msg = None # Initialize msg to hold the final message structure
+        
         for chunk in stream:
+            # Each chunk can contain a 'message' part within its choices' delta
             delta = chunk.choices[0].delta
-            if delta.tool_calls:
-                # Aggregate tool calls
-                for new_tc in delta.tool_calls:
-                    if new_tc.index is not None and new_tc.index < len(tool_calls):
-                        # Append to existing tool_call
-                        if new_tc.function.name:
-                            tool_calls[new_tc.index].function.name += new_tc.function.name
-                        if new_tc.function.arguments:
-                            tool_calls[new_tc.index].function.arguments += new_tc.function.arguments
-                    else:
-                        tool_calls.append(new_tc)
+
+            if not msg: # If msg is not initialized, create it from the first delta with role
+                if delta.role:
+                    msg = type('obj', (object,), {'role': delta.role, 'content': "", 'tool_calls': []})()
+                else: # Sometimes the very first delta might not have a role yet.
+                    # This implies it's continuing from a previous message.
+                    # For a fresh start, role should be in the first chunk that has message info.
+                    pass # Keep msg as None until role is identified later
+
             if delta.content:
                 full_content += delta.content
-
-        # Reconstruct the message object with aggregated content and tool calls
+            
+            if delta.tool_calls:
+                for new_tc in delta.tool_calls:
+                    if new_tc.index is not None and new_tc.index < len(tool_calls):
+                        # Aggregate to existing tool_call
+                        if new_tc.function:
+                            if new_tc.function.name:
+                                tool_calls[new_tc.index].function.name += new_tc.function.name if new_tc.function.name else ""
+                            if new_tc.function.arguments:
+                                tool_calls[new_tc.index].function.arguments += new_tc.function.arguments if new_tc.function.arguments else ""
+                    else:
+                        # Create a new tool_call object to store aggregated parts
+                        tool_calls.append(type('obj', (object,), {
+                            'id': new_tc.id,
+                            'function': type('obj', (object,), {
+                                'name': new_tc.function.name if new_tc.function else "",
+                                'arguments': new_tc.function.arguments if new_tc.function else ""
+                            })(),
+                            'type': new_tc.type
+                        })())
+        
+        # After iterating through all chunks, assemble the final msg object
+        if not msg: # In case stream was empty or no meaningful deltas
+            msg = type('obj', (object,), {'role': 'assistant', 'content': "", 'tool_calls': []})() # Default message
+            
         msg.content = full_content
         msg.tool_calls = tool_calls
 
@@ -224,7 +177,11 @@ def run_tool_loop(client, model, messages, assistant="AI"): # Added 'assistant' 
             messages.append({
                 "role": "assistant",
                 "content": msg.content,
-                "tool_calls": [tc.model_dump() for tc in msg.tool_calls],
+                "tool_calls": [{
+                    "id": tc.id,
+                    "function": {"name": tc.function.name, "arguments": tc.function.arguments},
+                    "type": tc.type,
+                } for tc in msg.tool_calls],
             })
 
             # This will store tool messages that will be appended to `messages` later
@@ -279,20 +236,44 @@ def run_tool_loop(client, model, messages, assistant="AI"): # Added 'assistant' 
                             stream=True,
                         )
 
-                        lint_fix_msg = next(lint_fix_stream).choices[0].message
+                        lint_fix_full_content = ""
                         lint_fix_tool_calls = []
+                        lint_fix_msg = None # Initialize lint_fix_msg to hold the final message structure
+                        
                         for chunk in lint_fix_stream:
                             delta = chunk.choices[0].delta
+
+                            if not lint_fix_msg:
+                                if delta.role:
+                                    lint_fix_msg = type('obj', (object,), {'role': delta.role, 'content': "", 'tool_calls': []})()
+                                else:
+                                    pass
+
+                            if delta.content:
+                                lint_fix_full_content += delta.content
+                            
                             if delta.tool_calls:
                                 for new_tc in delta.tool_calls:
                                     if new_tc.index is not None and new_tc.index < len(lint_fix_tool_calls):
-                                        if new_tc.function.name:
-                                            lint_fix_tool_calls[new_tc.index].function.name += new_tc.function.name
-                                        if new_tc.function.arguments:
-                                            lint_fix_tool_calls[new_tc.index].function.arguments += new_tc.function.arguments
+                                        if new_tc.function:
+                                            if new_tc.function.name:
+                                                lint_fix_tool_calls[new_tc.index].function.name += new_tc.function.name if new_tc.function.name else ""
+                                            if new_tc.function.arguments:
+                                                lint_fix_tool_calls[new_tc.index].function.arguments += new_tc.function.arguments if new_tc.function.arguments else ""
                                     else:
-                                        lint_fix_tool_calls.append(new_tc)
-
+                                        lint_fix_tool_calls.append(type('obj', (object,), {
+                                            'id': new_tc.id,
+                                            'function': type('obj', (object,), {
+                                                'name': new_tc.function.name if new_tc.function else "",
+                                                'arguments': new_tc.function.arguments if new_tc.function else ""
+                                            })(),
+                                            'type': new_tc.type
+                                        })())
+                        
+                        if not lint_fix_msg:
+                            lint_fix_msg = type('obj', (object,), {'role': 'assistant', 'content': "", 'tool_calls': []})()
+                            
+                        lint_fix_msg.content = lint_fix_full_content
                         lint_fix_msg.tool_calls = lint_fix_tool_calls
 
                         # Expecting a write_file tool call to fix linting
@@ -350,6 +331,14 @@ def run_tool_loop(client, model, messages, assistant="AI"): # Added 'assistant' 
                             "role": "system",
                             "content": f"Linting successfully passed for `{current_path_to_lint}`."
                         })
+                    
+                    # Check if the interaction handler returned a 'reverted' status
+                    if tool_response_content.get("status") == "reverted":
+                        # If user chose to revert, we should immediately stop processing this tool call
+                        # and signal the main chat loop to restart.
+                        # This return value will propagate up to chat.py's run_tool_loop caller
+                        # which can then act on it.
+                        return "revert_initiated_by_user" # Special signal to break out of tool loop
 
 
                 else:

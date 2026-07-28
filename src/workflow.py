@@ -77,13 +77,91 @@ def propose_task_completion():
     """
     return {"status": "success", "message": "Agent believes the task is complete and awaits user confirmation."}
 
+# --- new tool implementations moved from tools.py ---
+def list_directory(path="."):
+    """List files and folders in a directory relative to the current project root."""
+    full_path = safe_path(path)
+    
+    if not os.path.isdir(full_path):
+        return {"error": f"Not a directory: {path}"}
+
+    entries = []
+    for entry in sorted(os.listdir(full_path)):
+        if entry.startswith(".") or entry in ("node_modules", "__pycache__", "venv", ".codex"): # Exclude .codex
+            continue
+        entry_path = os.path.join(full_path, entry)
+        entries.append(entry + ("/" if os.path.isdir(entry_path) else ""))
+    return {"path": path, "entries": entries}
+
+def read_file(path):
+    """Read the contents of a file relative to the current project root."""
+    full_path = safe_path(path)
+
+    if not os.path.isfile(full_path):
+        return {"error": f"Not a file: {path}"}
+    try:
+        with open(full_path, "r", encoding="utf-8") as f:
+            content = f.read()
+        return {"path": path, "content": content}
+    except UnicodeDecodeError:
+        return {"error": f"Cannot read binary file: {path}"}
+    except Exception as e:
+        return {"error": f"Failed to read file {path}: {str(e)}"}
+
+def write_file(path, content):
+    """Write content to a file relative to the current project root."""
+    full_path = safe_path(path)
+    try:
+        os.makedirs(os.path.dirname(full_path), exist_ok=True)
+        with open(full_path, "w", encoding="utf-8") as f:
+            f.write(content)
+        return {"path": path, "status": "success"}
+    except Exception as e:
+        return {"error": f"Failed to write file {path}: {str(e)}"}
+
+def run_command(command: str):
+    """
+    Executes a shell command and captures its stdout and stderr.
+    This tool should be used carefully as it allows execution of arbitrary commands.
+    """
+    import subprocess
+    try:
+        # Using subprocess.run for better control and capturing output
+        result = subprocess.run(
+            command,
+            shell=True,
+            capture_output=True,
+            text=True, # Decode stdout/stderr as text
+            cwd=MAIN_ROOT_DIR, # Run commands from the project root
+            check=True # Raise an exception for non-zero exit codes
+        )
+        return {
+            "success": True,
+            "stdout": result.stdout,
+            "stderr": result.stderr,
+        }
+    except subprocess.CalledProcessError as e:
+        return {
+            "success": False,
+            "stdout": e.stdout,
+            "stderr": e.stderr,
+            "error": f"Command failed with exit code {e.returncode}"
+        }
+    except Exception as e:
+        return {
+            "success": False,
+            "stdout": "",
+            "stderr": str(e),
+            "error": f"Failed to execute command: {str(e)}"
+        }
+
+
 def linter(file_path: str):
     """
     Runs flake8 on a given file path and returns its output.
     Returns a dictionary indicating success or failure, and the linting output.
     """
-    from src.tools import run_command # Import run_command as it's a tool
-
+    # run_command is now in the same file, so a direct call works.
     try:
         # Ensure flake8 is installed and accessible via PATH
         # The command to run flake8 only on the specified file

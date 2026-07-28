@@ -1,8 +1,7 @@
 import json
 import os
 
-from src.workflow import generate_diff, safe_path, MAIN_ROOT_DIR, linter
-from src.tools import read_file, write_file # Import write_file alone now
+from src.workflow import generate_diff, safe_path, MAIN_ROOT_DIR, linter, read_file, write_file, revert_all_changes
 
 def _handle_write_file_user_interaction(client, model, assistant, tool_call_id, path_to_write, content_to_write):
     """
@@ -30,9 +29,16 @@ def _handle_write_file_user_interaction(client, model, assistant, tool_call_id, 
             print(f"No effective change for {path_to_write} (content is identical).")
 
     while True:
-        user_choice_raw = input("Apply this change? (y/yes, n/no, e/edit, q/question, f/feedback): ").lower().strip()
+        user_choice_raw = input("Apply this change? (y/yes, n/no, e/edit, q/question, f/feedback, r/revert): ").lower().strip()
 
-        if user_choice_raw in ["y", "yes"]:
+        if user_choice_raw in ["r", "revert"]:
+            print("\nUser requested to revert all changes made during this session.")
+            # Call the tool directly
+            revert_result = revert_all_changes()
+            print(f"  [tool result] Revert status: {revert_result['message']}")
+            # Inform the AI that reversion happened and it should re-evaluate
+            return {"status": "reverted", "message": "User initiated a full session revert. The AI should restart its current task from scratch."}
+        elif user_choice_raw in ["y", "yes"]:
             # Write directly to the actual file
             actual_result = write_file(path_to_write, content_to_write)
             print(f"  [tool result] File {path_to_write} written.")
@@ -70,7 +76,7 @@ def _handle_write_file_user_interaction(client, model, assistant, tool_call_id, 
             return {"status": "edit_requested", "message": f"User requested and performed manual edit on {path_to_write}."}
         elif user_choice_raw in ["q", "question"]:
             question = input("Your question for the AI: ")
-            temp_messages = [{"role": "user", "content": question}]
+            temp_messages = [{"role": "user", "content": f"Answer concisely: {question}"}] # Added "Answer concisely:" prefix
             temp_reply_stream = client.chat.completions.create(model=model, messages=temp_messages, stream=True)
             temp_reply_content = ""
             for chunk in temp_reply_stream:
@@ -83,7 +89,7 @@ def _handle_write_file_user_interaction(client, model, assistant, tool_call_id, 
             user_feedback_messages = []
             final_feedback_text = ""
             while True:
-                feedback_input = input("You (Feedback): ")
+                feedback_input = input("You (Feedback, type /done to finish): ") # Added /done instruction
                 if feedback_input.lower() == "/done":
                     final_feedback_text = "\n".join([m["content"] for m in user_feedback_messages if m["role"] == "user"])
                     if not final_feedback_text:
@@ -106,4 +112,4 @@ def _handle_write_file_user_interaction(client, model, assistant, tool_call_id, 
             print(f"  [tool result] File write to {path_to_write} rejected by user with refined feedback.")
             return {"status": "rejected", "message": f"User feedback: {final_feedback_text}"}
         else:
-            print("Invalid choice. Please use 'y' (yes), 'n' (no), 'e' (edit), 'q' (question), or 'f' (feedback).")
+            print("Invalid choice. Please use 'y' (yes), 'n' (no), 'e' (edit), 'q' (question), 'f' (feedback), or 'r' (revert).")
