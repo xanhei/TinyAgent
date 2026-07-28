@@ -2,7 +2,7 @@ import json
 import os # Keep os for os.path.join
 from openai import OpenAI # Import client class if needed for dynamic client creation, though client is passed
 
-from src.workflow import safe_path, revert_all_changes, propose_task_completion, run_command, linter, read_file, write_file # Tools moved to workflow
+from src.workflow import safe_path, revert_all_changes, propose_task_completion, run_command, linter, read_file, write_file, SESSION_DIR_NAME # Tools moved to workflow
 from src.interaction import _handle_write_file_user_interaction # Import the new function
 
 # --- tool implementations ---
@@ -15,7 +15,8 @@ def list_directory(path="."):
 
     entries = []
     for entry in sorted(os.listdir(full_path)):
-        if entry.startswith(".") or entry in ("node_modules", "__pycache__", "venv", ".codex"): # Exclude .codex
+        # Exclude dotfiles and known temporary/dependency directories, including .tinyagent
+        if entry.startswith(".") or entry in ("node_modules", "__pycache__", "venv", SESSION_DIR_NAME):
             continue
         entry_path = os.path.join(full_path, entry)
         entries.append(entry + ("/" if os.path.isdir(entry_path) else ""))
@@ -192,7 +193,7 @@ def run_tool_loop(client, model, messages, assistant="AI"): # Added 'assistant' 
                 fn_name = tc.function.name
                 args = json.loads(tc.function.arguments or "{}")
 
-                print(f"\n  [tool call] {fn_name}({args})\n")
+                # print(f"\n  [tool call] {fn_name}({args})\n")
 
                 if fn_name == "write_file":
                     # Delegate user interaction to helper function
@@ -350,7 +351,7 @@ def run_tool_loop(client, model, messages, assistant="AI"): # Added 'assistant' 
                         "tool_call_id": tc.id,
                         "content": json.dumps(result),
                     })
-                    print(f"  [tool result] {json.dumps(result)}")
+                    # print(f"  [tool result] {json.dumps(result)}")
         
             # Now append all collected tool messages to the main messages list
             messages.extend(tool_messages_for_model)

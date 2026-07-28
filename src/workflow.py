@@ -1,16 +1,19 @@
 import os
 import difflib
-import uuid
 import shutil
+import json
 
 # --- root directory setup ---
 MAIN_ROOT_DIR = os.path.abspath(os.getcwd())
-SESSION_ID = str(uuid.uuid4()) # Unique ID for the current session
-SESSION_DIR_NAME = os.path.join(".codex", SESSION_ID) # Relative path for display
+SESSION_DIR_NAME = ".tinyagent" # The single, consistent session directory name
 SESSION_DIR = os.path.join(MAIN_ROOT_DIR, SESSION_DIR_NAME)
 
-# Create the session backup directory if it doesn't exist
-os.makedirs(SESSION_DIR, exist_ok=True)
+# Manifest file to track changes for revert purposes
+MANIFEST_FILE_NAME = "_tinyagent_manifest.json"
+MANIFEST_PATH = os.path.join(SESSION_DIR, MANIFEST_FILE_NAME)
+
+# The session backup directory and manifest will be managed by chat.py's run_chat_loop
+# No automatic creation here
 
 def generate_diff(old_content, new_content, file_path=""):
     """
@@ -31,44 +34,88 @@ def safe_path(rel_path, base_dir=MAIN_ROOT_DIR):
     return full_path
 
 def delete_session_dir():
-    """Deletes the temporary session directory and all its contents."""
-    if os.path.exists(SESSION_DIR) and SESSION_DIR.startswith(os.path.join(MAIN_ROOT_DIR, ".codex")):
-        print(f"Deleting session backup directory: {SESSION_DIR}")
+    """Deletes the .tinyagent directory and all its contents IF it's a valid path."""
+    # Ensure it's a sub-directory of MAIN_ROOT_DIR for safety
+    if os.path.isabs(SESSION_DIR) and SESSION_DIR.startswith(MAIN_ROOT_DIR) and os.path.exists(SESSION_DIR):
+        print(f"Deleting .tinyagent directory: {SESSION_DIR}")
         shutil.rmtree(SESSION_DIR)
     else:
-        print("Skipping session backup directory deletion: Path is not valid or safe.")
+        print(f"Skipping .tinyagent directory deletion: Path '{SESSION_DIR}' is not valid or safe.")
+
+def _read_manifest():
+    """Reads the manifest file for the current session."""
+    if os.path.exists(MANIFEST_PATH):
+        try:
+            with open(MANIFEST_PATH, 'r', encoding='utf-8') as f:
+                return json.load(f)
+        except json.JSONDecodeError:
+            print(f"Warning: Manifest file '{MANIFEST_PATH}' is corrupted or empty. Starting fresh.")
+            return {}
+    return {}
+
+def _write_manifest(manifest):
+    """Writes the manifest file for the current session."""
+    os.makedirs(SESSION_DIR, exist_ok=True) # Ensure SESSION_DIR exists before writing manifest
+    with open(MANIFEST_PATH, 'w', encoding='utf-8') as f:
+        json.dump(manifest, f, indent=4)
 
 def revert_all_changes():
     """
-    Reverts all changes made during the session by copying original files from SESSION_DIR
-    back to MAIN_ROOT_DIR.
+    Reverts all changes made during the session based on the manifest.
+    Restores original files and deletes newly created ones.
     """
+    manifest = _read_manifest()
     reverted_files = []
+    deleted_files = []
     errors = []
 
-    for root, _, files in os.walk(SESSION_DIR):
-        for file in files:
-            backup_full_path = os.path.join(root, file)
-            # Construct the relative path from SESSION_DIR
-            relative_path = os.path.relpath(backup_full_path, SESSION_DIR)
-            main_root_full_path = os.path.join(MAIN_ROOT_DIR, relative_path)
+    # Phase 1: Restore backed-up original content
+    for relative_path, status in manifest.items():
+        if status == "EXISTS":
+            backup_full_path = os.path.join(SESSION_DIR, relative_path)
+            main_root_full_path = safe_path(relative_path) # Use safe_path for destination
 
-            try:
-                # Ensure the target directory exists in MAIN_ROOT_DIR
-                os.makedirs(os.path.dirname(main_root_full_path), exist_ok=True)
-                shutil.copy2(backup_full_path, main_root_full_path)
-                reverted_files.append(relative_path)
-            except Exception as e:
-                errors.append(f"Failed to revert {relative_path}: {str(e)}")
-    
-    # After reverting, delete any new files created in MAIN_ROOT_DIR that weren't in initial backup
-    # This is a bit more complex and might need separate tracking of created files.
-    # For now, this just reverts existing files.
+            if os.path.exists(backup_full_path):
+                try:
+                    os.makedirs(os.path.dirname(main_root_full_path), exist_ok=True)
+                    shutil.copy2(backup_full_path, main_root_full_path)
+                    reverted_files.append(relative_path)
+                except Exception as e:
+                    errors.append(f"Failed to restore '{relative_path}': {str(e)}")
+            else:
+                errors.append(f"Backup for '{relative_path}' not found in '{SESSION_DIR}'.")
+        # --- If handling 'DELETED' status later, it would go here ---
+
+    # Phase 2: Delete newly created files
+    for relative_path, status in manifest.items():
+        if status == "NEWLY_CREATED":
+            main_root_full_path = safe_path(relative_path) # Use safe_path for target
+
+            if os.path.exists(main_root_full_path):
+                try:
+                    os.remove(main_root_full_path)
+                    deleted_files.append(relative_path)
+                except Exception as e:
+                    errors.append(f"Failed to delete newly created file '{relative_path}': {str(e)}")
+            else:
+                # File already doesn't exist, which is fine
+                pass
 
     if errors:
-        return {"status": "error", "message": "Some files failed to revert.", "details": errors, "reverted_files": reverted_files}
+        return {
+            "status": "error",
+            "message": "Revert completed with errors.",
+            "details": errors,
+            "restored_files": reverted_files,
+            "deleted_files": deleted_files
+        }
     
-    return {"status": "success", "message": "All changes reverted successfully to session start.", "reverted_files": reverted_files}
+    return {
+        "status": "success",
+        "message": "All changes reverted successfully to task start.",
+        "restored_files": reverted_files,
+        "deleted_files": deleted_files
+    }
 
 def propose_task_completion():
     """
@@ -93,8 +140,15 @@ def list_directory(path="."):
         entries.append(entry + ("/" if os.path.isdir(entry_path) else ""))
     return {"path": path, "entries": entries}
 
-def read_file(path):
-    """Read the contents of a file relative to the current project root."""
+def read_file(path: str):
+    """
+    Read the contents of a file relative to the current project root.
+    Excludes reading the manifest file.
+    """
+    # Ensure path doesn't reference the manifest within .tinyagent or the .tinyagent dir itself
+    if path == MANIFEST_FILE_NAME or path.startswith(SESSION_DIR_NAME + os.sep):
+        return {"error": f"Access to manifest file or '{SESSION_DIR_NAME}' directory is restricted: {path}"}
+
     full_path = safe_path(path)
 
     if not os.path.isfile(full_path):
@@ -108,17 +162,53 @@ def read_file(path):
     except Exception as e:
         return {"error": f"Failed to read file {path}: {str(e)}"}
 
-def write_file(path, content):
-    """Write content to a file relative to the current project root."""
-    full_path = safe_path(path)
+
+def write_file(path: str, content: str):
+    """
+    Write content to a file relative to the current project root.
+    Before writing, if this is the first modification to 'path' in this session,
+    its original content is backed up to SESSION_DIR and an entry is made in the manifest.
+    """
+    # Ensure path doesn't reference the manifest within .tinyagent or the .tinyagent dir itself
+    if path == MANIFEST_FILE_NAME or path.startswith(SESSION_DIR_NAME + os.sep):
+        return {"error": f"Writing to manifest file or '{SESSION_DIR_NAME}' directory is restricted: {path}"}
+
+    full_path_in_main = safe_path(path)
+    manifest = _read_manifest()
+
+    # --- Lazy Backup Logic ---
+    if path not in manifest:
+        # This file is being touched for the first time by write_file in this session
+        backup_path_in_session = os.path.join(SESSION_DIR, path)
+
+        if os.path.exists(full_path_in_main):
+            # File exists in MAIN_ROOT_DIR, so back up its current content
+            try:
+                os.makedirs(os.path.dirname(backup_path_in_session), exist_ok=True)
+                with open(full_path_in_main, 'r', encoding='utf-8') as f_main:
+                    original_content = f_main.read()
+                with open(backup_path_in_session, 'w', encoding='utf-8') as f_backup:
+                    f_backup.write(original_content)
+                manifest[path] = "EXISTS" # Mark as having existed and backed up
+                _write_manifest(manifest)
+                print(f"Backed up original content of '{path}' to '{backup_path_in_session}'.")
+            except Exception as e:
+                return {"error": f"Failed to backup original file '{path}': {str(e)}"}
+        else:
+            # File does not exist in MAIN_ROOT_DIR, so it's a new file creation
+            manifest[path] = "NEWLY_CREATED" # Mark as newly created
+            _write_manifest(manifest)
+            print(f"Tracking new file creation for '{path}'.")
+    # --- End Lazy Backup Logic ---
+
     try:
-        os.makedirs(os.path.dirname(full_path), exist_ok=True)
-        with open(full_path, "w", encoding="utf-8") as f:
+        os.makedirs(os.path.dirname(full_path_in_main), exist_ok=True)
+        with open(full_path_in_main, "w", encoding="utf-8") as f:
             f.write(content)
         return {"path": path, "status": "success"}
     except Exception as e:
         return {"error": f"Failed to write file {path}: {str(e)}"}
-
+    
 def run_command(command: str):
     """
     Executes a shell command and captures its stdout and stderr.

@@ -1,15 +1,16 @@
 import os
 import shutil
+import json
 from src.tools import run_tool_loop
-from src.workflow import SESSION_DIR, MAIN_ROOT_DIR, delete_session_dir, SESSION_ID
+from src.workflow import SESSION_DIR, MAIN_ROOT_DIR, delete_session_dir, MANIFEST_PATH, SESSION_DIR_NAME
+
 
 def run_chat_loop(client, model, assistant):
-    """Interactive terminal chat loop with streaming responses and without history management."""
+    """Interactive terminal chat loop with streaming responses."""
     
     print("--- Welcome to the TinyAgent AI Assistant ---")
     
-    # No history loading, always start fresh.
-    messages = []
+    messages = [] # History for the current task session
 
     while True: # Outer loop to allow starting a new task after completion/exit
         SYSTEM_PROMPT = (
@@ -30,15 +31,15 @@ def run_chat_loop(client, model, assistant):
             "Break down larger tasks into smaller, self-contained `write_file` calls, and address them sequentially. "
             "First, use `list_directory` to explore the codebase. Then, use `read_file` "
             "on relevant files to gather context. If you cannot find relevant information, "
-            "or are unsure about the task, require more information, or need clarification, "
-            "please ask a concise clarifying question from the user to be pointed in the right direction. "
+            "or are unsure about the task, require more information, or need clarification, first use `list_directory` and `read_file` to gather more context. "
+            "If the necessary information cannot be obtained via tools, then ask a concise clarifying question from the user to be pointed in the right direction. "
             "Avoid making assumptions or proceeding blindly when in doubt. "
             "When proposing `write_file` changes, strictly confine your modifications to the specified function or area of code that is the direct subject of the request. "
             "Do NOT add comments, formatting changes, or other alterations to unrelated parts of the file or other functions. "
             "When the user provides feedback on proposed `write_file` changes, your primary goal is to either: "
-            "1. Acknowledge and confirm understanding, stating you will apply the change in the next `write_file` increment. "
+            "1. Acknowledge and confirm understanding, stating you will apply the change in the next `write_file` increment, and elaborate slightly on your plan if helpful. "
             "2. If unsure, ask a concise clarifying question to reach a consensus with the user. "
-            "Do NOT provide lengthy explanations or delve into details about how to make the changes; instead, focus on confirming understanding or clarifying. "
+            "Your responses to feedback should be clear and informative, but avoid excessive verbosity. "
             "Once a consensus is reached, your primary goal becomes to incorporate that feedback by making actual code modifications using `write_file`. "
             "Once you believe the task is complete and all requested changes have been made, "
             "call the `propose_task_completion` tool to signal task completion and await user confirmation."
@@ -48,32 +49,21 @@ def run_chat_loop(client, model, assistant):
 
         messages = [{"role": "system", "content": SYSTEM_PROMPT}]
 
-        # --- Task Completion State Management ---
+        # --- Task Initialization ---
         task_completion_status = "task_pending" 
         task_completed = False # Flag to exit the inner task loop
 
-        # Backup initial project files to the session directory
-        print(f"\n--- Starting New Task Session (ID: {SESSION_ID}) ---")
+        # Create a fresh .tinyagent directory and manifest for each new task session
+        print(f"\n--- Starting New Task Session ---")
         if os.path.exists(SESSION_DIR):
-            shutil.rmtree(SESSION_DIR) 
-        os.makedirs(SESSION_DIR, exist_ok=True) 
-
-        for root, dirs, files in os.walk(MAIN_ROOT_DIR):
-            if ".codex" in dirs:
-                dirs.remove(".codex")
-            relative_path = os.path.relpath(root, MAIN_ROOT_DIR)
-            target_root = os.path.join(SESSION_DIR, relative_path) if relative_path != "." else SESSION_DIR
-            os.makedirs(target_root, exist_ok=True)
-            for file in files:
-                if file.startswith("."):
-                    continue
-                if file in ["main.py", "poetry.lock", "pyproject.toml", "README.md"]:
-                     continue
-                if "venv" in root.split(os.sep): 
-                    continue
-                if ".git" in root.split(os.sep):
-                    continue
-                shutil.copy2(os.path.join(root, file), os.path.join(target_root, file))
+            print(f"Clearing existing {SESSION_DIR} for fresh task session.")
+            shutil.rmtree(SESSION_DIR)
+        os.makedirs(SESSION_DIR, exist_ok=True)
+        # Create an empty manifest file
+        with open(MANIFEST_PATH, 'w', encoding='utf-8') as f:
+            json.dump({}, f)
+        print(f"Temporary .tinyagent directory created at {SESSION_DIR} for this task.")
+        
 
         try:
             while not task_completed: # Inner loop for single task execution
@@ -91,7 +81,7 @@ def run_chat_loop(client, model, assistant):
                     elif task_completion_status in ["completion_proposed_by_user", "completion_proposed_by_agent"]:
                         task_completion_status = "task_finalized"
                         task_completed = True
-                        print("\nTask finalized by user. All current changes are accepted. Starting a new task session.\n")
+                        print("\nTask finalized by user. All current changes are accepted.\n")
                         break # Exit the inner loop immediately after finalizing
                     else:
                         print("Invalid state for /complete command. Please wait for agent's response or propose completion.")
@@ -103,7 +93,7 @@ def run_chat_loop(client, model, assistant):
                 # --- Handle /revert command also at initial input ---
                 if user_input.lower() == "/revert":
                     print("\nUser requested to revert all changes made during this session.")
-                    messages.append({"role": "user", "content": "The user has explicitly asked to revert all changes made during this session. Please call the `revert_all_changes` tool to undo all modifications."})
+                    messages.append({"role": "user", "content": "The user has explicitly asked to revert all changes to the state of the .tinyagent backup. Please call the `revert_all_changes` tool to undo all modifications."})
                     print("\nAgent will be instructed to revert. Type some text to send to the agent after this.\n")
                     reply = run_tool_loop(client, model, messages, assistant=assistant)
                     if reply:
@@ -116,10 +106,9 @@ def run_chat_loop(client, model, assistant):
 
                 # Check if the user initiated a revert during a write_file operation
                 if reply == "revert_initiated_by_user":
-                    print("\nUser initiated a revert during file interaction. Restarting session.\n")
-                    # Break the inner loop to restart the outer loop for a new session
-                    task_completed = True
-                    break
+                    print("\nUser initiated a revert during file interaction. Proceeding with user request.\n")
+                    # No need to break outer loop, tool loop handled it.
+                    continue # Continue to next chat loop iteration
 
                 # Check the last message for tool calls to detect propose_task_completion
                 agent_message_content = ""
@@ -145,9 +134,9 @@ def run_chat_loop(client, model, assistant):
                 
 
         finally:
-            # Cleanup for the current task session - always delete SESSION_DIR on task exit
+            # Cleanup .tinyagent directory for the current task session
             delete_session_dir()
-            print(f"Session directory {SESSION_DIR} deleted.")
+            print(f"Temporary .tinyagent directory {SESSION_DIR} deleted.")
 
         # The outer loop will only break if the user types 'quit' or 'exit'.
         if user_input.lower() in ("quit", "exit"):
@@ -158,4 +147,4 @@ def run_chat_loop(client, model, assistant):
             print("Starting a new task...")
             print("-------------------------------------\n")
             messages = [] # Reset messages for a new task session
-            # The outer loop will now start fresh with a new SYSTEM_PROMPT application
+            # Outer loop will re-apply SYSTEM_PROMPT and create a new .tinyagent setup.
