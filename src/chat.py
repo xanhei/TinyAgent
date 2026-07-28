@@ -103,6 +103,21 @@ def run_chat_loop(client, model, assistant):
                     else:
                         print("Invalid state for /complete command. Please wait for agent's response or propose completion.")
                         continue # Skip to next loop iteration
+                
+                # --- Handle /revert command ---
+                if user_input.lower() == "/revert":
+                    print("\nUser requested to revert all changes made during this session.")
+                    messages.append({"role": "user", "content": "The user has explicitly asked to revert all changes made during this session. Please call the `revert_all_changes` tool to undo all modifications."})
+                    # We expect the agent to call revert_all_changes in response
+                    # The `run_tool_loop` will execute it and the result will be in messages
+                    print("\nAgent will be instructed to revert. Type some text to send to the agent after this.\n")
+                    # Optionally, you could directly call revert_all_changes here and skip sending to agent
+                    # from src.workflow import revert_all_changes
+                    # result = revert_all_changes()
+                    # print(f"\n[Revert Result]: {result['message']}\n")
+                    # task_completed = True # Optionally end task after revert
+                    # break # Optionally break
+                    continue # Skip to next loop iteration after handling /revert
 
                 messages.append({"role": "user",  "content": user_input })
                 reply = run_tool_loop(client, model, messages, assistant=assistant) # Call run_tool_loop
