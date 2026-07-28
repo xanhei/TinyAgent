@@ -76,3 +76,48 @@ def propose_task_completion():
     This informs the user that the agent thinks the task is done and awaits confirmation.
     """
     return {"status": "success", "message": "Agent believes the task is complete and awaits user confirmation."}
+
+def linter(file_path: str):
+    """
+    Runs flake8 on a given file path and returns its output.
+    Returns a dictionary indicating success or failure, and the linting output.
+    """
+    from src.tools import run_command # Import run_command as it's a tool
+
+    try:
+        # Ensure flake8 is installed and accessible via PATH
+        # The command to run flake8 only on the specified file
+        command = f"flake8 --isolated --force-style=full --exit-zero {safe_path(file_path)}"
+        result = run_command(command)
+
+        if result["success"]:
+            # flake8 --exit-zero means it will always exit with 0,
+            # so we check stdout for actual errors.
+            if result["stdout"].strip():
+                return {
+                    "success": False,
+                    "message": "Linting found errors.",
+                    "output": result["stdout"],
+                    "file_path": file_path
+                }
+            else:
+                return {
+                    "success": True,
+                    "message": "Linting passed with no errors.",
+                    "output": "",
+                    "file_path": file_path
+                }
+        else:
+            return {
+                "success": False,
+                "message": f"Linting command failed: {result['error']}",
+                "output": result["stderr"],
+                "file_path": file_path
+            }
+    except Exception as e:
+        return {
+            "success": False,
+            "message": f"An unexpected error occurred during linting: {str(e)}",
+            "output": "",
+            "file_path": file_path
+        }

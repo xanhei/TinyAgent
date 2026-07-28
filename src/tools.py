@@ -1,7 +1,7 @@
 import json
 import os # Keep os for os.path.join
 
-from src.workflow import generate_diff, safe_path, MAIN_ROOT_DIR, revert_all_changes, propose_task_completion
+from src.workflow import generate_diff, safe_path, MAIN_ROOT_DIR, revert_all_changes, propose_task_completion, linter
 from src.interaction import _handle_write_file_user_interaction # Import the new function
 
 # --- tool implementations ---
@@ -112,7 +112,60 @@ TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "run_command",
+            "description": "Run a shell command and return its standard output and standard error.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "command": {"type": "string", "description": "The shell command to execute."}
+                },
+                "required": ["command"],
+            },
+        },
+    },
 ]
+
+# --- new tool implementation ---
+def run_command(command: str):
+    """
+    Executes a shell command and captures its stdout and stderr.
+    This tool should be used carefully as it allows execution of arbitrary commands.
+    """
+    import subprocess
+    try:
+        # Using subprocess.run for better control and capturing output
+        # For simplicity, let's assume `sh` is available or similar shell.
+        # This will need to be robust based on the execution environment.
+        result = subprocess.run(
+            command,
+            shell=True,
+            capture_output=True,
+            text=True, # Decode stdout/stderr as text
+            cwd=MAIN_ROOT_DIR, # Run commands from the project root
+            check=True # Raise an exception for non-zero exit codes
+        )
+        return {
+            "success": True,
+            "stdout": result.stdout,
+            "stderr": result.stderr,
+        }
+    except subprocess.CalledProcessError as e:
+        return {
+            "success": False,
+            "stdout": e.stdout,
+            "stderr": e.stderr,
+            "error": f"Command failed with exit code {e.returncode}"
+        }
+    except Exception as e:
+        return {
+            "success": False,
+            "stdout": "",
+            "stderr": str(e),
+            "error": f"Failed to execute command: {str(e)}"
+        }
 
 TOOL_FUNCTIONS = {
     "list_directory": list_directory,
@@ -120,6 +173,7 @@ TOOL_FUNCTIONS = {
     "write_file": write_file,
     "revert_all_changes": revert_all_changes,
     "propose_task_completion": propose_task_completion,
+    "run_command": run_command, # Add the new tool
 }
 
 # main tool loop
@@ -193,6 +247,111 @@ def run_tool_loop(client, model, messages, assistant="AI"): # Added 'assistant' 
                         "tool_call_id": tc.id,
                         "content": json.dumps(tool_response_content),
                     })
+                    # If write_file returned with lint errors, we must tell the model to fix it.
+                    # If write_file returned with lint errors, we must tell the model to fix it in a loop.
+                    lint_attempts = 0
+                    MAX_LINT_ATTEMPTS = 3 # Define a maximum number of attempts for the AI to fix linting errors
+                    current_content_to_lint = args["content"] # Start with the content AI proposed
+                    current_path_to_lint = args["path"]
+
+                    while tool_response_content.get("status") == "applied_with_lint_errors" and lint_attempts < MAX_LINT_ATTEMPTS:
+                        lint_attempts += 1
+                        print(f"  [Linting Attempt {lint_attempts}/{MAX_LINT_ATTEMPTS}] AI is trying to fix linting errors.")
+                        
+                        lint_feedback_message = {
+                            "role": "user", # Add as user message for AI to process this as a task
+                            "content": f"The `write_file` operation on `{current_path_to_lint}` resulted in linting errors. "
+                                       f"The user has approved writing the file, but the code does not pass linting. "
+                                       f"You MUST use `write_file` to fix these linting errors. Output:\n"
+                                       f"{tool_response_content['message']}" # Contains the detailed linting output
+                        }
+                        
+                        # Temporarily add the lint feedback to messages for the AI to react
+                        # and then generate a new tool call to fix it.
+                        lint_correction_messages = messages + [lint_feedback_message]
+                        
+                        # The AI should now make a tool call to fix the linting errors
+                        print("\nAI is attempting to fix linting errors...\n")
+                        lint_fix_stream = client.chat.completions.create(
+                            model=model,
+                            messages=lint_correction_messages,
+                            tools=TOOLS,
+                            stream=True,
+                        )
+
+                        lint_fix_msg = next(lint_fix_stream).choices[0].message
+                        lint_fix_tool_calls = []
+                        for chunk in lint_fix_stream:
+                            delta = chunk.choices[0].delta
+                            if delta.tool_calls:
+                                for new_tc in delta.tool_calls:
+                                    if new_tc.index is not None and new_tc.index < len(lint_fix_tool_calls):
+                                        if new_tc.function.name:
+                                            lint_fix_tool_calls[new_tc.index].function.name += new_tc.function.name
+                                        if new_tc.function.arguments:
+                                            lint_fix_tool_calls[new_tc.index].function.arguments += new_tc.function.arguments
+                                    else:
+                                        lint_fix_tool_calls.append(new_tc)
+
+                        lint_fix_msg.tool_calls = lint_fix_tool_calls
+
+                        # Expecting a write_file tool call to fix linting
+                        if lint_fix_msg.tool_calls:
+                            correction_tool_call = lint_fix_msg.tool_calls[0] # Assuming first tool call is the fix
+                            if correction_tool_call.function.name == "write_file":
+                                correction_args = json.loads(correction_tool_call.function.arguments or "{}")
+                                if correction_args.get("path") != current_path_to_lint:
+                                     print(f"  [Error] AI attempted to write to {correction_args.get('path')} instead of {current_path_to_lint} during lint fix. Retrying.")
+                                     # Force it to retry against the original file
+                                     tool_response_content["status"] = "applied_with_lint_errors" 
+                                     tool_response_content["message"] = "AI tried to write to wrong file. Please try again to fix linting in the original file."
+                                     continue # Continue inner loop for lint fix attempts
+
+
+                                current_content_to_lint = correction_args["content"] # Update content for next lint check
+                                
+                                # This time, don't ask for user approval, just apply and re-lint
+                                print(f"\n  [tool call] AI fixing lint in {current_path_to_lint}...\n")
+                                actual_fix_result = write_file(current_path_to_lint, current_content_to_lint)
+                                if actual_fix_result.get("error"):
+                                    print(f"  [tool result] Error applying lint fix: {actual_fix_result['error']}")
+                                    tool_response_content["status"] = "applied_with_lint_errors" # Keep looping
+                                    tool_response_content["message"] = f"Error applying fix: {actual_fix_result['error']}"
+                                else:
+                                    print(f"  [tool result] Lint fix applied to {current_path_to_lint}. Re-running linter.")
+                                    tool_response_content = linter(current_path_to_lint) # Re-lint with new content
+                                
+                            else:
+                                print(f"  [Error] AI called {correction_tool_call.function.name} instead of write_file to fix linting. Retrying.")
+                                tool_response_content["status"] = "applied_with_lint_errors" # Keep looping
+                                tool_response_content["message"] = "AI called incorrect tool for lint fix."
+                        else:
+                            print(f"  [Error] AI did not make a tool call to fix linting. Giving up on lint fix for this pass.")
+                            tool_response_content["status"] = "lint_fix_failed" # Break out of linting loop
+
+
+                    # After the linting loop (either passed or max attempts reached)
+                    if tool_response_content.get("status") == "applied_with_lint_errors":
+                        print(f"  [Linter] Max linting attempts reached for {current_path_to_lint}. Still has errors.")
+                        # Append the final result to model in case it needs to know it still has errors
+                        messages.append({
+                            "role": "system",
+                            "content": f"Attempted to fix linting errors in `{current_path_to_lint}` "
+                                       f"but failed after {MAX_LINT_ATTEMPTS} attempts. Remaining errors:\n"
+                                       f"{tool_response_content['message']}" # Final error message
+                        })
+                    elif tool_response_content.get("status") == "lint_fix_failed":
+                         messages.append({
+                            "role": "system",
+                            "content": f"AI failed to make a tool call to fix linting errors in `{current_path_to_lint}`."
+                        })
+                    else: # Linting passed successfully after a fix or initially
+                        messages.append({
+                            "role": "system",
+                            "content": f"Linting successfully passed for `{current_path_to_lint}`."
+                        })
+
+
                 else:
                     # Execute other tools directly as before
                     fn = TOOL_FUNCTIONS.get(fn_name)

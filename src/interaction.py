@@ -1,14 +1,13 @@
 import json
 import os
 
-from src.workflow import generate_diff, safe_path, MAIN_ROOT_DIR
-from src.tools import read_file, write_file # Import write_file as it's called here
-
+from src.workflow import generate_diff, safe_path, MAIN_ROOT_DIR, linter
+from src.tools import read_file, write_file # Import write_file alone now
 
 def _handle_write_file_user_interaction(client, model, assistant, tool_call_id, path_to_write, content_to_write):
     """
     Handles the user interaction loop for a write_file tool call,
-    including diff display, approval, editing, questioning, and feedback.
+    including diff display, approval, editing, questioning, feedback, and post-write linting.
     Returns a dictionary suitable for a tool message.
     """
     old_content = ""
@@ -37,7 +36,16 @@ def _handle_write_file_user_interaction(client, model, assistant, tool_call_id, 
             # Write directly to the actual file
             actual_result = write_file(path_to_write, content_to_write)
             print(f"  [tool result] File {path_to_write} written.")
-            return {"status": "applied", "message": f"File {path_to_write} written successfully."}
+
+            # --- Run Linter after successful write ---
+            lint_result = linter(path_to_write)
+            if lint_result["success"]:
+                print(f"  [tool result] Linting passed for {path_to_write}.")
+                return {"status": "applied", "message": f"File {path_to_write} written and linting passed."}
+            else:
+                print(f"  [tool result] Linting found errors in {path_to_write}:\n{lint_result['output']}")
+                # If linting fails, return the errors for the model to re-evaluate and fix
+                return {"status": "applied_with_lint_errors", "message": f"File {path_to_write} written. Linting found errors. Output:\n{lint_result['output']}"}
         elif user_choice_raw in ["n", "no"]:
             print(f"  [tool result] File write to {path_to_write} rejected by user.")
             return {"status": "rejected", "message": "User rejected the file write."}
