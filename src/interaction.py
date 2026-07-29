@@ -1,115 +1,140 @@
 import json
 import os
 
-from src.workflow import generate_diff, safe_path, MAIN_ROOT_DIR, linter, read_file, write_file, revert_all_changes
+from src.workflow import (
+    generate_diff, safe_path, MAIN_ROOT_DIR, read_file,
+    write_file, revert_project_state, confirm_task_completion
+)
 
-def _handle_write_file_user_interaction(client, model, assistant, tool_call_id, path_to_write, content_to_write):
+# allow the user to ask a question regarding the latest change
+def ask_question(client, model, messages, tools):
+    response = client.chat.completions.create(
+        model=model,
+        messages=messages,
+        tools=tools,
+        max_tokens=800,
+    )
+    return response.choices[0].message.content
+
+#   open dialogue with AI. 
+#   AI can either concur (return True) or propose more required steps (move to next part of function)
+#   if the user agrees with the AI's proposed next steps, they can retract the completion proposal (return False)
+#   otherwise, the user can refuse to retract, thus forcing completion (return True)
+#
+def confirm_completion(client, model, assistant, messages, tools):
+    res = False
+    response = client.chat.completions.create(
+        model=model,
+        messages=messages,
+        tools=tools,
+        max_tokens=800,
+    )
+
+    for tc in response.tool_calls:
+        if tc.function.name == "confirm_task_completion":
+            res = True
+            break
+
+    print(f"{assistant}: {response.choices[0].message.content}\n")
+    return res
+
+def handle_write_file_user_interaction(client, model, assistant, messages, path, code, tools):
     """
     Handles the user interaction loop for a write_file tool call,
     including diff display, approval, editing, questioning, feedback, and post-write linting.
     Returns a dictionary suitable for a tool message.
     """
+    interaction_messages = []
     old_content = ""
     # Always read current content of the actual file for diffing
-    current_file_read_result = read_file(path_to_write)
+    current_file_read_result = read_file(path)
     if not current_file_read_result.get("error"):
         old_content = current_file_read_result.get("content", "")
     # else: old_content remains empty, meaning file doesn't exist yet
 
     # Generate and display diff
-    diff_output = generate_diff(old_content, content_to_write, path_to_write)
+    diff_output = generate_diff(old_content, code, path)
     if diff_output:
         print("--- Proposed Change (Diff) ---")
+        print("------------------------------")
         print(diff_output)
-        print("----------------------------")
-    else:
+        print("------------------------------")
+    # If no diff, and it's a new file, say so. Otherwise, if no diff but file exists, say content is identical.
+    if not diff_output:
         if old_content == "":
-            print(f"File {path_to_write} will be created with provided content.")
+            print(f"File {path} will be created with provided content.")
         else:
-            print(f"No effective change for {path_to_write} (content is identical).")
-
+            print(f"No effective change for {path} (content is identical).")
+            
+    # prompt for user interaction after presenting the change (or lack thereof)
     while True:
-        user_choice_raw = input("Apply this change? (y/yes, n/no, e/edit, q/question, f/feedback, r/revert): ").lower().strip()
+        user_choice_raw = input("Apply this change? (y/yes, n/no, e/edit, q/question, f/feedback, c/complete, r/revert): ").lower().strip()
 
         if user_choice_raw in ["r", "revert"]:
             print("\nUser requested to revert all changes made during this session.")
             # Call the tool directly
-            revert_result = revert_all_changes()
-            print(f"  [tool result] Revert status: {revert_result['message']}")
+            revert_result = revert_project_state()
+            print(f"  [tool result] Revert status: {revert_result.get('message', 'Revert executed.')}") # Accessing result directly
             # Inform the AI that reversion happened and it should re-evaluate
-            return {"status": "reverted", "message": "User initiated a full session revert. The AI should restart its current task from scratch."}
+            return "revert", None
         elif user_choice_raw in ["y", "yes"]:
             # Write directly to the actual file
-            actual_result = write_file(path_to_write, content_to_write)
-            print(f"  [tool result] File {path_to_write} written.")
-
-            # --- Run Linter after successful write ---
-            lint_result = linter(path_to_write)
-            if lint_result["success"]:
-                print(f"  [tool result] Linting passed for {path_to_write}.")
-                return {"status": "applied", "message": f"File {path_to_write} written and linting passed."}
-            else:
-                print(f"  [tool result] Linting found errors in {path_to_write}:\n{lint_result['output']}")
-                # If linting fails, return the errors for the model to re-evaluate and fix
-                return {"status": "applied_with_lint_errors", "message": f"File {path_to_write} written. Linting found errors. Output:\n{lint_result['output']}"}
+            actual_result = write_file(path, code)
+            print(f"  [tool result] File {path} written.")
+            return "accept", None
         elif user_choice_raw in ["n", "no"]:
-            print(f"  [tool result] File write to {path_to_write} rejected by user.")
-            return {"status": "rejected", "message": "User rejected the file write."}
+            print(f"  [tool result] File write to {path} rejected by user.")
+            return "reject", None
         elif user_choice_raw in ["e", "edit"]:
-            print(f"  [tool result] User will manually edit {path_to_write}.")
-            print(f"\nPlease edit the file '{os.path.join(MAIN_ROOT_DIR, path_to_write)}' then type 'continue' to resume.")
+            print(f"  [tool result] User will manually edit {path}.")
+            print(f"\nManually editing '{os.path.join(MAIN_ROOT_DIR, path)}'")
             input("Press Enter to continue after editing the file...")
-            
-            # Model responds to the edit request
-            temp_messages = [
-                {"role": "user", "content": f"I've manually edited {path_to_write}. Please acknowledge and suggest next steps or ask for clarification."},
-                # Optionally, you could read the file here and provide the current content to the model
-                # {"role": "tool", "content": json.dumps(read_file(path_to_write))}
-            ]
-            temp_reply_stream = client.chat.completions.create(model=model, messages=temp_messages, stream=True)
-            temp_reply_content = ""
-            for chunk in temp_reply_stream:
-                if chunk.choices[0].delta.content:
-                    temp_reply_content += chunk.choices[0].delta.content
-            print(f"\n{assistant}'s response to edit: {temp_reply_content}\n")
-
-            return {"status": "edit_requested", "message": f"User requested and performed manual edit on {path_to_write}."}
+            return "edit", None
         elif user_choice_raw in ["q", "question"]:
             question = input("Your question for the AI: ")
-            temp_messages = [{"role": "user", "content": f"Answer concisely: {question}"}] # Added "Answer concisely:" prefix
-            temp_reply_stream = client.chat.completions.create(model=model, messages=temp_messages, stream=True)
-            temp_reply_content = ""
-            for chunk in temp_reply_stream:
-                if chunk.choices[0].delta.content:
-                    temp_reply_content += chunk.choices[0].delta.content
-            print(f"\n{assistant}'s answer: {temp_reply_content}\n")
-            # After answering, re-loop to allow the user to make a decision on the diff
+            msg = (
+                f"After reviewing your latest change, shown here:\n{code}\n\n the user had "
+                f"this question: {question}\n\nUsing the change as well as previous messages, "
+                "offer a concise answer to the user. If you are confused about the focus of "
+                f"the question, use the 'read_file' tool on {path} to regather context.\n"
+            )
+            interaction_messages.append({"role": "system", "content": msg})
+            response = ask_question(client, model, messages + interaction_messages, tools)
+            print(f"{assistant}: {response}\n")
+            interaction_messages.append({"role": "assistant", "content": response})
         elif user_choice_raw in ["f", "feedback"]:
-            print("\nStarting feedback sub-dialogue. Type '/done' when satisfied with your feedback.")
-            user_feedback_messages = []
-            final_feedback_text = ""
-            while True:
-                feedback_input = input("You (Feedback, type /done to finish): ") # Added /done instruction
-                if feedback_input.lower() == "/done":
-                    final_feedback_text = "\n".join([m["content"] for m in user_feedback_messages if m["role"] == "user"])
-                    if not final_feedback_text:
-                        final_feedback_text = "User provided general feedback for this proposal."
-                    print("Feedback sub-dialogue ended.")
-                    break
-                
-                user_feedback_messages.append({"role": "user", "content": feedback_input})
-                temp_reply_stream = client.chat.completions.create(model=model, messages=user_feedback_messages, stream=True)
-                temp_reply_content = ""
-                for chunk in temp_reply_stream:
-                    if chunk.choices[0].delta.content:
-                        temp_reply_content += chunk.choices[0].delta.content
-                if temp_reply_content:
-                    print(f"{assistant} (Feedback): {temp_reply_content}")
-                    user_feedback_messages.append({"role": "assistant", "content": temp_reply_content})
-                else:
-                    print(f"{assistant} (Feedback): (No response from AI, possibly just processing)")
+            feedback = input("Your feedback for the AI regarding the proposed change: ")
+            return "feedback", feedback
+        elif user_choice_raw in ["c", "complete"]
+            print(f"  [tool result] File write to {path} accepted, and task completion propsed.")
+            msg = (
+                "The user has accepted your latest change and believes that the task is complete. "
+                "If you agree with them use the 'confirm_task_completion' tool. Otherwise give a "
+                "short explanation as to why the task is not complete, and list required next steps. "
+                "If you feel the need to review the whole task before making a decision, use the "
+                f"use the 'read_file' tool on {path} and review previous messages to help.\n"
+            )
+            interaction_messages.append({"role": "system", "content": msg})
 
-            print(f"  [tool result] File write to {path_to_write} rejected by user with refined feedback.")
-            return {"status": "rejected", "message": f"User feedback: {final_feedback_text}"}
+            # if AI agrees with proposal or user forces completion -> return "complete"
+            # else user changed their mind -> only return accept
+            is_complete = confirm_completion(
+                client, model, assistant, messages + interaction_messages, tools
+            )
+            if is_complete == True:
+                print(f"{assistant}: the task is now complete, finalizing and commiting new project state...")
+                return "complete", None
+            else:
+                # ask user if they want to override
+                while True:
+                    override = input(f"Would you still like to complete the task (y[es] | n[o]): ")
+                    if override in ["y", "yes"]:
+                        return "complete", None
+                    elif override in ["n", "no"]:
+                        return "accept", None
+                    else:
+                        print("Invalid option")
         else:
-            print("Invalid choice. Please use 'y' (yes), 'n' (no), 'e' (edit), 'q' (question), 'f' (feedback), or 'r' (revert).")
+            print(
+                "Invalid choice. Returning 'invalid_choice' status. Please use 'y' (yes), "
+                "'n' (no), 'e' (edit), 'q' (question), 'f' (feedback), c (complete) or 'r' (revert).")

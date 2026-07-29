@@ -33,14 +33,19 @@ def safe_path(rel_path, base_dir=MAIN_ROOT_DIR):
         raise ValueError(f"Path '{rel_path}' escapes the main project root: {full_path}")
     return full_path
 
-def delete_session_dir():
+def delete_session_files():
     """Deletes the .tinyagent directory and all its contents IF it's a valid path."""
     # Ensure it's a sub-directory of MAIN_ROOT_DIR for safety
     if os.path.isabs(SESSION_DIR) and SESSION_DIR.startswith(MAIN_ROOT_DIR) and os.path.exists(SESSION_DIR):
-        print(f"Deleting .tinyagent directory: {SESSION_DIR}")
-        shutil.rmtree(SESSION_DIR)
+        print(f"Clearing contents of .tinyagent directory: {SESSION_DIR}")
+        for item in os.listdir(SESSION_DIR):
+            item_path = os.path.join(SESSION_DIR, item)
+            if os.path.isfile(item_path):
+                os.remove(item_path)
+            elif os.path.isdir(item_path):
+                shutil.rmtree(item_path)
     else:
-        print(f"Skipping .tinyagent directory deletion: Path '{SESSION_DIR}' is not valid or safe.")
+        print(f"Skipping .tinyagent directory cleanup: Path '{SESSION_DIR}' is not valid or safe.")
 
 def _read_manifest():
     """Reads the manifest file for the current session."""
@@ -59,7 +64,7 @@ def _write_manifest(manifest):
     with open(MANIFEST_PATH, 'w', encoding='utf-8') as f:
         json.dump(manifest, f, indent=4)
 
-def revert_all_changes():
+def revert_project_state():
     """
     Reverts all changes made during the session based on the manifest.
     Restores original files and deletes newly created ones.
@@ -100,21 +105,6 @@ def revert_all_changes():
             else:
                 # File already doesn't exist, which is fine
                 pass
-
-    if errors:
-        return {
-            "status": "error",
-            "message": "Revert completed with errors.",
-            "details": errors,
-            "restored_files": reverted_files,
-            "deleted_files": deleted_files
-        }
-    
-    return {
-        "status": "success",
-        "message": "All changes reverted successfully to task start.",
-        "restored_files": reverted_files,
-        "deleted_files": deleted_files
     }
 
 def propose_task_completion():
@@ -123,6 +113,45 @@ def propose_task_completion():
     This informs the user that the agent thinks the task is done and awaits confirmation.
     """
     return {"status": "success", "message": "Agent believes the task is complete and awaits user confirmation."}
+    
+def confirm_task_completion():
+    return {"status": "success", "message": "Agent agrees with the user that the task is complete"}
+
+def generate_summary(client, model, messages, assistant):
+    """
+    Generates a concise summary of the completed task based on the task-confined message history.
+    This summary is then appended to the main chat history to provide context for future tasks.
+    """
+    summary_prompt = (
+        "Based on the following task-specific conversation history, "
+        "please provide a concise summary of what was accomplished, what changes were made, "
+        "and any key decisions or outcomes. This summary will be used to brief "
+        "the AI on past tasks. Focus on high-level achievements and impacts, "
+        "not conversational turns. Keep it under 200 words."
+    )
+
+    # Prepend the summary prompt to the task messages
+    summary_messages = [{"role": "system", "content": summary_prompt}] + messages
+
+    try:
+        stream = client.chat.completions.create(
+            model=model,
+            messages=summary_messages,
+            stream=True,
+        )
+
+        summary_content = ""
+        print(f"\n{assistant}: Generating task summary...", end='', flush=True) # Indicate summary generation
+        for chunk in stream:
+            if chunk.choices[0].delta.content is not None:
+                summary_content += chunk.choices[0].delta.content
+                print(chunk.choices[0].delta.content, end='', flush=True) # Stream summary
+        print("\n", end='', flush=True) # Newline after summary
+
+        return {"role": "system", "content": f"Task Summary: {summary_content}"}
+    except Exception as e:
+        print(f"\nError generating summary: {e}")
+        return {"role": "system", "content": "Task Summary: Failed to generate summary due to an error."}
 
 # --- new tool implementations moved from tools.py ---
 def list_directory(path="."):
@@ -208,6 +237,10 @@ def write_file(path: str, content: str):
         return {"path": path, "status": "success"}
     except Exception as e:
         return {"error": f"Failed to write file {path}: {str(e)}"}
+
+# dummy function, real handling occurs in run_tool_loop()
+def request_help():
+    pass
     
 def run_command(command: str):
     """
@@ -243,49 +276,4 @@ def run_command(command: str):
             "stdout": "",
             "stderr": str(e),
             "error": f"Failed to execute command: {str(e)}"
-        }
-
-
-def linter(file_path: str):
-    """
-    Runs flake8 on a given file path and returns its output.
-    Returns a dictionary indicating success or failure, and the linting output.
-    """
-    # run_command is now in the same file, so a direct call works.
-    try:
-        # Ensure flake8 is installed and accessible via PATH
-        # The command to run flake8 only on the specified file
-        command = f"flake8 --isolated --force-style=full --exit-zero {safe_path(file_path)}"
-        result = run_command(command)
-
-        if result["success"]:
-            # flake8 --exit-zero means it will always exit with 0,
-            # so we check stdout for actual errors.
-            if result["stdout"].strip():
-                return {
-                    "success": False,
-                    "message": "Linting found errors.",
-                    "output": result["stdout"],
-                    "file_path": file_path
-                }
-            else:
-                return {
-                    "success": True,
-                    "message": "Linting passed with no errors.",
-                    "output": "",
-                    "file_path": file_path
-                }
-        else:
-            return {
-                "success": False,
-                "message": f"Linting command failed: {result['error']}",
-                "output": result["stderr"],
-                "file_path": file_path
-            }
-    except Exception as e:
-        return {
-            "success": False,
-            "message": f"An unexpected error occurred during linting: {str(e)}",
-            "output": "",
-            "file_path": file_path
         }
