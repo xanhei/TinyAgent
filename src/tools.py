@@ -3,8 +3,8 @@ import os
 
 from src.client import stream_and_parse
 from src.workflow import (
-    safe_path, propose_task_completion, confirm_task_completion,
-    request_help, run_command, read_file, write_file, SESSION_DIR_NAME
+    safe_path, propose_task_completion, confirm_task_completion, request_help,
+    run_command, read_file, write_file, finalize_scope, SESSION_DIR_NAME
 )
 from src.interaction import handle_write_file_user_interaction
 
@@ -117,6 +117,26 @@ TOOLS = [
         },
     },
 ]
+REFINE_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "finalize_scope",
+            "description": (
+                "Call this once you and the user have enough clarity to begin work. "
+                "Do not call this while there are still open questions."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Relative path to the file this task will modify"},
+                    "scope_summary": {"type": "string", "description": "Concise description of what this task will accomplish"},
+                },
+                "required": ["path", "scope_summary"],
+            },
+        },
+    },
+]
 
 
 TOOL_FUNCTIONS = {
@@ -127,6 +147,9 @@ TOOL_FUNCTIONS = {
     "propose_task_completion": propose_task_completion,
     "confirm_task_completion": confirm_task_completion,
     "run_command": run_command,
+}
+REFINE_TOOL_FUNCTIONS = {
+    "finalize_scope": finalize_scope,
 }
             
 
@@ -199,7 +222,7 @@ def run_tool_loop(client, model, messages, path, assistant="AI"):
                 fn_name = tc.function.name
                 args = json.loads(tc.function.arguments or "{}")
 
-                print(f"  [tool call] {fn_name}({args})")
+                # print(f"  [tool call] {fn_name}({args})")
 
                 if fn_name == "write_file":
                     status, feedback = handle_write_file_user_interaction(
@@ -297,7 +320,7 @@ def run_tool_loop(client, model, messages, path, assistant="AI"):
                         "tool_call_id": tc.id,
                         "content": json.dumps(result),
                     })
-                    print(f"  [tool result] {json.dumps(result)}")
+                    # print(f"  [tool result] {json.dumps(result)}")
             
             # Append all collected tool messages to the main messages list
             increment_messages.extend(tool_messages_for_model)

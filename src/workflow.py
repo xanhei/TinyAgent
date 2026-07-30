@@ -105,7 +105,7 @@ def revert_project_state():
             else:
                 # File already doesn't exist, which is fine
                 pass
-    }
+
 
 def propose_task_completion():
     """
@@ -145,7 +145,6 @@ def generate_summary(client, model, messages, assistant):
         for chunk in stream:
             if chunk.choices[0].delta.content is not None:
                 summary_content += chunk.choices[0].delta.content
-                print(chunk.choices[0].delta.content, end='', flush=True) # Stream summary
         print("\n", end='', flush=True) # Newline after summary
 
         return {"role": "system", "content": f"Task Summary: {summary_content}"}
@@ -277,3 +276,6 @@ def run_command(command: str):
             "stderr": str(e),
             "error": f"Failed to execute command: {str(e)}"
         }
+
+def finalize_scope(path: str, scope_summary: str):
+    pass

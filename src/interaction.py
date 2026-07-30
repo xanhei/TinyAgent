@@ -1,19 +1,27 @@
-import json
 import os
+import time
 
+from src.client import DELAY_SECS
 from src.workflow import (
-    generate_diff, safe_path, MAIN_ROOT_DIR, read_file,
-    write_file, revert_project_state, confirm_task_completion
+    generate_diff, MAIN_ROOT_DIR, read_file,
+    write_file, revert_project_state
 )
 
 # allow the user to ask a question regarding the latest change
 def ask_question(client, model, messages, tools):
+    # restrict tools
+    question_tools = [
+        t for t in tools
+        if t["function"]["name"] in ("list_directory", "read_file")
+    ]
+
     response = client.chat.completions.create(
         model=model,
         messages=messages,
-        tools=tools,
+        tools=question_tools,
         max_tokens=800,
     )
+    time.sleep(DELAY_SECS)
     return response.choices[0].message.content
 
 #   open dialogue with AI. 
@@ -23,19 +31,29 @@ def ask_question(client, model, messages, tools):
 #
 def confirm_completion(client, model, assistant, messages, tools):
     res = False
+
+    # restrict tools
+    confirm_tools = [
+        t for t in tools
+        if t["function"]["name"] in ("list_directory", "read_file", "confirm_task_completion")
+    ]
+
     response = client.chat.completions.create(
         model=model,
         messages=messages,
-        tools=tools,
+        tools=confirm_tools,
         max_tokens=800,
     )
 
-    for tc in response.tool_calls:
+    msg = response.choices[0].message
+
+    for tc in (msg.tool_calls or []):
         if tc.function.name == "confirm_task_completion":
             res = True
             break
 
-    print(f"{assistant}: {response.choices[0].message.content}\n")
+    print(f"{assistant}: {msg.content}\n")
+    time.sleep(DELAY_SECS)
     return res
 
 def handle_write_file_user_interaction(client, model, assistant, messages, path, code, tools):
@@ -51,6 +69,7 @@ def handle_write_file_user_interaction(client, model, assistant, messages, path,
     if not current_file_read_result.get("error"):
         old_content = current_file_read_result.get("content", "")
     # else: old_content remains empty, meaning file doesn't exist yet
+    write_file(path, code)
 
     # Generate and display diff
     diff_output = generate_diff(old_content, code, path)
@@ -71,15 +90,12 @@ def handle_write_file_user_interaction(client, model, assistant, messages, path,
         user_choice_raw = input("Apply this change? (y/yes, n/no, e/edit, q/question, f/feedback, c/complete, r/revert): ").lower().strip()
 
         if user_choice_raw in ["r", "revert"]:
-            print("\nUser requested to revert all changes made during this session.")
-            # Call the tool directly
-            revert_result = revert_project_state()
-            print(f"  [tool result] Revert status: {revert_result.get('message', 'Revert executed.')}") # Accessing result directly
-            # Inform the AI that reversion happened and it should re-evaluate
+            print("\nReverting changes from this task.")
+            revert_project_state()
             return "revert", None
         elif user_choice_raw in ["y", "yes"]:
             # Write directly to the actual file
-            actual_result = write_file(path, code)
+            write_file(path, code)
             print(f"  [tool result] File {path} written.")
             return "accept", None
         elif user_choice_raw in ["n", "no"]:
@@ -105,14 +121,16 @@ def handle_write_file_user_interaction(client, model, assistant, messages, path,
         elif user_choice_raw in ["f", "feedback"]:
             feedback = input("Your feedback for the AI regarding the proposed change: ")
             return "feedback", feedback
-        elif user_choice_raw in ["c", "complete"]
+        elif user_choice_raw in ["c", "complete"]:
             print(f"  [tool result] File write to {path} accepted, and task completion propsed.")
             msg = (
                 "The user has accepted your latest change and believes that the task is complete. "
-                "If you agree with them use the 'confirm_task_completion' tool. Otherwise give a "
-                "short explanation as to why the task is not complete, and list required next steps. "
-                "If you feel the need to review the whole task before making a decision, use the "
-                f"use the 'read_file' tool on {path} and review previous messages to help.\n"
+                "If you also think that all work for this task has been completed, use the "
+                "'confirm_task_completion' tool. Otherwise tell them you believe there is still "
+                "more work to do, give a short explanation as to why the task is not complete, and "
+                "list required next steps. If you feel the need to review the whole task before "
+                f"making a decision, use the use the 'read_file' tool on {path} and review "
+                "previous messages to help.\n"
             )
             interaction_messages.append({"role": "system", "content": msg})
 
@@ -127,7 +145,7 @@ def handle_write_file_user_interaction(client, model, assistant, messages, path,
             else:
                 # ask user if they want to override
                 while True:
-                    override = input(f"Would you still like to complete the task (y[es] | n[o]): ")
+                    override = input("Would you still like to complete the task (y[es] | n[o]): ")
                     if override in ["y", "yes"]:
                         return "complete", None
                     elif override in ["n", "no"]:

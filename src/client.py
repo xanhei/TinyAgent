@@ -1,8 +1,11 @@
-from openai import OpenAI
+from openai import OpenAI, APIError
 import os
+import time
 
 model = "google/gemini-2.5-flash"
 assistant = "Gemini"
+DELAY_SECS = 0.5
+MAX_RETRIES = 5
 
 def get_client():
     """Build an OpenAI-compatible client pointed at OpenRouter."""
@@ -11,12 +14,7 @@ def get_client():
         api_key=os.environ["OPENROUTER_API_KEY"]
     )
 
-# Helper to capture streaming output and tool calls
-def stream_and_parse(client, model, messages, tools):
-    """
-    Streams content from the model and aggregates tool calls and text content.
-    Returns the parsed message object ({role, content, tool_calls})
-    """
+def _stream_once(client, model, messages, tools):
     stream = client.chat.completions.create(
         model=model,
         messages=messages,
@@ -33,16 +31,13 @@ def stream_and_parse(client, model, messages, tools):
         if not msg:
             if delta.role:
                 msg = type('obj', (object,), {'role': delta.role, 'content': "", 'tool_calls': []})()
-            else:
-                pass # Wait for role
 
         if delta.content:
-            print(delta.content, end='', flush=True) # Stream AI's thinking to console
+            print(delta.content, end='', flush=True)
             full_content += delta.content
-        
+
         if delta.tool_calls:
             for new_tc in delta.tool_calls:
-                # Aggregate tool call parts
                 if new_tc.index is not None and new_tc.index < len(tool_calls):
                     if new_tc.function:
                         if new_tc.function.name:
@@ -58,11 +53,24 @@ def stream_and_parse(client, model, messages, tools):
                         })(),
                         'type': new_tc.type
                     })())
-    print("\n", end='', flush=True) # Newline after AI response
+    print("\n", end='', flush=True)
 
     if not msg:
         msg = type('obj', (object,), {'role': 'assistant', 'content': "", 'tool_calls': []})()
-    
+
     msg.content = full_content
     msg.tool_calls = tool_calls
+    time.sleep(DELAY_SECS)
     return msg
+
+def stream_and_parse(client, model, messages, tools):
+    retries = 0
+    while retries < MAX_RETRIES:
+        try:
+            return _stream_once(client, model, messages, tools)
+        except APIError:
+            wait_time = 2 ** retries
+            print(f"Rate limit exceeded. Retrying in {wait_time} seconds...")
+            time.sleep(wait_time)
+            retries += 1
+    raise Exception(f"Failed after {MAX_RETRIES} retries due to rate limiting.")
