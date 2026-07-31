@@ -162,18 +162,18 @@ def _handle_task_completion_user_interaction(tool_call_id, assistant):
         user_choice = input(f"{assistant}: The AI has proposed completing the task. Accept? (y[es] | n[o] | q[uit]/e[xit] | r[evert]): ").lower()
         if user_choice in ['y', 'yes']:
             return {"status": "accepted", "message": "User accepted task completion."}
-        elif user_choice == ['n', 'no']:
+        elif user_choice in ['n', 'no']:
             feedback = input("Please provide feedback on why you are rejecting completion: ")
             return {"status": "rejected", "message": f"User rejected task completion with feedback: {feedback}"}
-        elif user_choice == ['q', 'quit', 'e', 'exit']:
+        elif user_choice in ['q', 'quit', 'e', 'exit']:
             return {"status": "quit", "message": "User quit during task completion proposal."}
-        elif user_choice == ['r', 'revert']:
+        elif user_choice in ['r', 'revert']:
             return {"status": "revert", "message": "User reverted during task completion proposal."}
         else:
             print("Invalid choice. Please enter 'y', 'n', 'q/e', or 'r'.")
 
 
-def run_tool_loop(client, model, messages, path, assistant="AI"):
+def run_tool_loop(client, model, messages, task_messages, path, assistant="AI"):
     """
     Executes a single increment of the AI's task. This function runs until
     a final user decision (accept write_file, accept completion, revert, or exit)
@@ -192,12 +192,11 @@ def run_tool_loop(client, model, messages, path, assistant="AI"):
                - code_content (str or None): Content of the file if 'okay' or 'complete', else None.
     """
     last_modified_code = None
-    increment_messages = []
     res = None
 
     while not res:
         info_message = ""
-        msg = stream_and_parse(client, model, messages + increment_messages, TOOLS)
+        msg = stream_and_parse(client, model, messages + task_messages, TOOLS)
         if not msg.content and not msg.tool_calls:
             # Model might just send control characters or empty response occasionally, try again
             # Or this could be an indicator that the task is effectively stuck.
@@ -205,7 +204,7 @@ def run_tool_loop(client, model, messages, path, assistant="AI"):
             continue
         
         # Record the assistant's turn in the current messages list
-        increment_messages.append({
+        task_messages.append({
             "role": "assistant",
             "content": msg.content,
             "tool_calls": [{
@@ -226,7 +225,7 @@ def run_tool_loop(client, model, messages, path, assistant="AI"):
 
                 if fn_name == "write_file":
                     status, feedback = handle_write_file_user_interaction(
-                        client, model, assistant, messages + increment_messages,
+                        client, model, assistant, messages + task_messages,
                         args["path"], args["content"], TOOLS
                     )
 
@@ -323,9 +322,9 @@ def run_tool_loop(client, model, messages, path, assistant="AI"):
                     # print(f"  [tool result] {json.dumps(result)}")
             
             # Append all collected tool messages to the main messages list
-            increment_messages.extend(tool_messages_for_model)
+            task_messages.extend(tool_messages_for_model)
             if info_message:
-                increment_messages.append({"role": "user", "content": info_message})
+                task_messages.append({"role": "user", "content": info_message})
             # AI made tool calls, and none of them resulted in a terminal state (write_file accepted, complete, revert, exit)
             # So, the AI should continue its thought process in the next iteration.
             continue
@@ -349,6 +348,6 @@ def run_tool_loop(client, model, messages, path, assistant="AI"):
                 "change increment. If you do this, you should call the 'request_help' tool "
                 "so that the user can give you guidance.\n"
             )
-            increment_messages.append({"role": "system", "content": help_message})
+            task_messages.append({"role": "system", "content": help_message})
     
     return res["status"], res["code"]

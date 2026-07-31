@@ -108,13 +108,16 @@ def handle_write_file_user_interaction(client, model, assistant, messages, path,
             return "edit", None
         elif user_choice_raw in ["q", "question"]:
             question = input("Your question for the AI: ")
-            msg = (
-                f"After reviewing your latest change, shown here:\n{code}\n\n the user had "
-                f"this question: {question}\n\nUsing the change as well as previous messages, "
-                "offer a concise answer to the user. If you are confused about the focus of "
-                f"the question, use the 'read_file' tool on {path} to regather context.\n"
-            )
-            interaction_messages.append({"role": "system", "content": msg})
+            # msg = (
+            #     f"After reviewing your latest change, shown here:\n{code}\n\n the user had "
+            #     f"this question: {question}\n\nUsing the change as well as previous messages, "
+            #     "offer a concise answer to the user. If you are confused about the focus of "
+            #     f"the question, use the 'read_file' tool on {path} to regather context. Do "
+            #     "not try to make further edits right now, just answer the user's question. "
+            #     "Do not simply describe your changes. Instead apply the relevant parts of "
+            #     "your changes to answer the user's question.\n"
+            # )
+            interaction_messages.append({"role": "user", "content": question})
             response = ask_question(client, model, messages + interaction_messages, tools)
             print(f"{assistant}: {response}\n")
             interaction_messages.append({"role": "assistant", "content": response})

@@ -8,9 +8,10 @@ def refine_prompt(client, model, messages, assistant):
     path = ""
 
     # restrict ai to planning in this phase
+    allowed = ("list_directory", "read_file", "finalize_scope")
     scope_tools = [
         t for t in TOOLS + REFINE_TOOLS
-        if t["function"]["name"] in ("list_directory", "read_file", "finalize_scope")
+        if t["function"]["name"] in allowed
     ]
 
     while not path:
@@ -43,9 +44,12 @@ def refine_prompt(client, model, messages, assistant):
                     path = args["path"]
                 else:
                     fn_name = tc.function.name
-                    fn = TOOL_FUNCTIONS.get(fn_name)
-                    args = json.loads(tc.function.arguments or "{}")
-                    tool_res = fn(**args) if fn else {"error": f"Unknown tool {fn_name}"}
+                    if fn_name in allowed:
+                        fn = TOOL_FUNCTIONS.get(fn_name)
+                        args = json.loads(tc.function.arguments or "{}")
+                        tool_res = fn(**args) if fn else {"error": f"Unknown tool {fn_name}"}
+                    else:
+                        tool_res = {"error": f"Tool '{fn_name}' is not available during the scoping phase."}
 
                     tool_messages.append({
                         "role": "tool",
@@ -89,7 +93,7 @@ def task_loop(client, model, messages, assistant):
         "'read_file' and 'list_directory' tools to gather relevant information. You "
         "should try to come up with a plan without help, if possible. Then, if you "
         "do need help coming up with a plan, you may discuss with the user and ask "
-        "questions.  not write to any files during this phase. After the setup phase "
+        "questions. Do not write to any files during this phase. After the setup phase "
         "you should have a clear plan in mind, including steps that can be taken to "
         "complete this task, the file to work in, and the general scope for the task. "
         "If there are any additional files that should be updated later, let the user "
@@ -106,34 +110,35 @@ def task_loop(client, model, messages, assistant):
     # tell ai to start
     start_message = (
         "Using your refined scope and plan, start working incrementally on this task. "
-        f"You may only propose edits within {path}.\n"
+        f"You may only propose edits within {path}. Any single change you propose should "
+        "not be greater than 30 lines.\n"
     )
     task_messages.append({"role": "system", "content": start_message})
 
     while True:
         # Call the tool loop for AI interaction
         # status can be "okay", "complete", "revert", "exit"
-        status, code = run_tool_loop(client, model, messages + task_messages, path, assistant=assistant)
+        status, code = run_tool_loop(client, model, messages, task_messages, path, assistant=assistant)
 
         if status == "okay":
             continue_message = (
-                f"Your latest change has been applied in {path}. That change includes "
-                f"the following lines: {code}\n\nUsing all successful changes, you must "
-                f"decide what to do next. Use the 'read_file tool on {path} to look at "
-                "the updated version. Think about whether the task is complete, or what "
-                "work is not yet done. If you believe that the task is complete, use the "
-                "'propose_task_completion' tool. Otherwise, generate another increment "
+                f"Your latest change has been applied in {path}. Using the successful changes, "
+                f"you must decide what to do next. Use the 'read_file tool on {path} to "
+                "look at the updated version. Think about whether the task is complete, or "
+                "the work is not yet done. If you believe that the task is complete, use "
+                "the 'propose_task_completion' tool. Otherwise, generate another increment "
                 "that moves the task closer to completion. You may use the 'read_file' "
                 f"tool on {path} or other related files to regather context, if necessary. "
                 "If you are unable to decide on next steps, you may use the 'request_help' "
                 "tool to receive user guidance. Make sure your next increment stays within "
-                "the scope of the task.\n"
+                "the scope of the task. Do not propose the same changes as before, only "
+                "consider your next steps.\n"
             )
             task_messages.append({"role": "system", "content": continue_message})
         elif status == "okay_with_edits":
             continue_message = (
-                f"Your latest change has been applied in {path}. That change includes "
-                f"the following lines: {code}\n\nThe user has also edited the file and "
+                f"Your latest change has been applied in {path}. The user has also "
+                "edited the file and "
                 F"added some of their own changes. Use the 'read_file' tool on {path} "
                 "to see what the user changed. Using the most recent version, "
                 "you must decide what to do next. If you believe that the task is "
@@ -146,8 +151,7 @@ def task_loop(client, model, messages, assistant):
             task_messages.append({"role": "system", "content": continue_message})
         elif status == "complete":
             completion_message = (
-                f"This task was completed in {path}. The final increment implemented "
-                f"the following changes: {code}\n\nWhen looking at the outcome of this "
+                f"This task was completed in {path}. When looking at the outcome of this "
                 "task, all of the applied changes should be taken into account, not just "
                 "the final changes.\n"
             )
