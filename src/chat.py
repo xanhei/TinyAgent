@@ -16,7 +16,7 @@ def initialize_env():
         "placeholders like `return None` or empty blocks if necessary. "
         "When performing `write_file` operations, limit your changes to one logical unit at a time, "
         "typically affecting only one specific function or a small, related block of code, "
-        "and ideally no more than approximately 20-30 lines. "
+        "and ideally no more than approximately 20-30 lines. Never submit a change of greater than 30 lines. "
         "After performing a `write_file` operation for a specific sub-task, explicitly state what you have done "
         "and indicate that you are awaiting user feedback or further instructions FOR THAT SPECIFIC SUB-TASK "
         "before proceeding to other parts of the code or other functions. "
