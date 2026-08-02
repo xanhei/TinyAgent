@@ -89,18 +89,16 @@ def task_loop(client, model, messages, assistant):
     if user_input.lower() in ("quit", "exit"):
         return "exit", None
     proposal_message = (
-        f"Your goal is to help the user with this task: {user_input}\n\nFirst, use the "
-        "'read_file' and 'list_directory' tools to gather relevant information. You "
-        "should try to come up with a plan without help, if possible. Then, if you "
-        "do need help coming up with a plan, you may discuss with the user and ask "
-        "questions. Do not write to any files during this phase. After the setup phase "
-        "you should have a clear plan in mind, including steps that can be taken to "
-        "complete this task, the file to work in, and the general scope for the task. "
-        "If there are any additional files that should be updated later, let the user "
-        "know which ones and how so that future tasks can focus on them, but for this "
-        "task, you should only focus on updating one file. When you are ready to start, "
-        "use the 'finalize_scope' tool.\n"
+        f"Your goal is to help the user with their task. First, use the 'read_file' "
+        "and 'list_directory' tools to gather relevant information. You should try "
+        "to come up with a plan without help, if possible. Then, if you do need help "
+        "coming up with a plan, you may discuss with the user and ask questions. Do "
+        "not write to any files during this phase. After the setup phase, you should "
+        "have a clear plan in mind, including steps that can be taken to complete "
+        "this task, the file(s) to work in, and the general scope for the task. When "
+        "you are ready to start, use the 'finalize_scope' tool.\n"
     )
+    task_messages.append({"role": "user", "content": user_input})
     task_messages.append({"role": "system", "content": proposal_message})
 
     # allow model to create a plan and divide work into this task and potential future tasks
@@ -129,39 +127,38 @@ def task_loop(client, model, messages, assistant):
     # tell ai to start
     start_message = (
         "Using your refined scope and plan, start working incrementally on this task. "
-        f"You may only propose edits within {path}. Any single change you propose should "
-        "not be greater than 30 lines.\n"
+        "Each proposed change should only touch a single file. Any single change you "
+        "propose should not be greater than 30 lines.\n"
     )
     task_messages.append({"role": "system", "content": start_message})
 
     while True:
         # Call the tool loop for AI interaction
         # status can be "okay", "complete", "revert", "exit"
-        status, code = run_tool_loop(client, model, messages, task_messages, path, assistant=assistant)
+        status, path = run_tool_loop(client, model, messages, task_messages, assistant=assistant)
 
         if status == "okay":
             continue_message = (
-                f"Your latest change has been applied in {path}. Using the successful changes, "
-                f"you must decide what to do next. Use the 'read_file tool on {path} to "
-                "look at the updated version. Think about whether the task is complete, or "
-                "the work is not yet done. If you believe that the task is complete, use "
-                "the 'propose_task_completion' tool. Otherwise, generate another increment "
-                "that moves the task closer to completion. You may use the 'read_file' "
-                f"tool on {path} or other related files to regather context, if necessary. "
-                "If you are unable to decide on next steps, you may use the 'request_help' "
-                "tool to receive user guidance. Make sure your next increment stays within "
-                "the scope of the task. Do not propose the same changes as before, only "
+                f"Your latest change has been applied in {path}. Using the successful "
+                "changes alongisde the plan you are working though, you must decide what "
+                f"to do next. Use the 'read_file' tool on {path} and other relevant files "
+                "to look at the most recent versions. Think about whether the task is "
+                "complete, or if the work is not yet done. If you believe that the task is "
+                "complete, use the 'propose_task_completion' tool. Otherwise, generate "
+                "another increment that moves the task closer to completion. If you are "
+                "unable to decide on next steps, you may use the 'request_help' tool to "
+                "receive user guidance. Make sure your next increment stays within the "
+                "scope of the task. Do not propose the same changes as before, only "
                 "consider your next steps.\n"
             )
             task_messages.append({"role": "system", "content": continue_message})
         elif status == "okay_with_edits":
             continue_message = (
                 f"Your latest change has been applied in {path}. The user has also "
-                "edited the file and "
-                F"added some of their own changes. Use the 'read_file' tool on {path} "
-                "to see what the user changed. Using the most recent version, "
-                "you must decide what to do next. If you believe that the task is "
-                "complete, use the 'propose_task_completion' tool. Otherwise, generate "
+                "edited the file and added some of their own changes. Use the 'read_file' "
+                f"tool on {path} to see what the user changed. Using the most recent "
+                "version, you must decide what to do next. If you believe that the task "
+                "is complete, use the 'propose_task_completion' tool. Otherwise, generate "
                 "another increment that moves the task closer to completion. If you "
                 "are unable to decide on next steps, you may use the 'request_help' tool "
                 "to receive user guidance. Make sure your next increment stays within the "
@@ -170,9 +167,9 @@ def task_loop(client, model, messages, assistant):
             task_messages.append({"role": "system", "content": continue_message})
         elif status == "complete":
             completion_message = (
-                f"This task was completed in {path}. When looking at the outcome of this "
-                "task, all of the applied changes should be taken into account, not just "
-                "the final changes.\n"
+                "This task has been completed. When looking at the outcome of this "
+                "task, all of the applied changes should be taken into account, not "
+                "just the final changes.\n"
             )
             task_messages.append({"role": "system", "content": completion_message})
             return "success", task_messages
