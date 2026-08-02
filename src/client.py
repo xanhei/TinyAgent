@@ -1,17 +1,25 @@
+import configparser
 from openai import OpenAI, APIError
 import os
 import time
 
-model = "google/gemini-2.5-flash"
-assistant = "Gemini"
+def read_config():
+    config = configparser.ConfigParser()
+    config.read("agent.config")
+    return config
+
+config = read_config()
+model = config.get('tinyagent', 'model', fallback="google/gemini-2.5-flash")
+assistant = config.get('tinyagent', 'assistant', fallback="Gemini")
 DELAY_SECS = 0.5
 MAX_RETRIES = 5
 
 def get_client():
     """Build an OpenAI-compatible client pointed at OpenRouter."""
+    api_key_name = config.get('tinyagent', 'api_key_name', fallback="OPENROUTER_API_KEY")
     return OpenAI(
         base_url="https://openrouter.ai/api/v1",
-        api_key=os.environ["OPENROUTER_API_KEY"]
+        api_key=os.environ[api_key_name]
     )
 
 def _stream_once(client, model, messages, tools):
