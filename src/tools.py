@@ -1,5 +1,7 @@
 import json
 import os
+import tempfile
+import shutil
 
 from src.client import stream_and_parse
 from src.workflow import (
@@ -195,7 +197,8 @@ def run_tool_loop(client, model, messages, task_messages, path, assistant="AI"):
     res = None
 
     while not res:
-        info_message = ""
+        user_message = ""
+        system_message = ""
         msg = stream_and_parse(client, model, messages + task_messages, TOOLS)
         if not msg.content and not msg.tool_calls:
             # Model might just send control characters or empty response occasionally, try again
@@ -221,51 +224,55 @@ def run_tool_loop(client, model, messages, task_messages, path, assistant="AI"):
                 fn_name = tc.function.name
                 args = json.loads(tc.function.arguments or "{}")
 
-                # print(f"  [tool call] {fn_name}({args})")
-
                 if fn_name == "write_file":
-                    status, feedback = handle_write_file_user_interaction(
-                        client, model, assistant, messages + task_messages,
-                        args["path"], args["content"], TOOLS
-                    )
+                    # default message
+                    tc_content = "Error with write - changes were automatically saved"
 
-                    tc_content = ""
+                    with tempfile.NamedTemporaryFile(delete=True, suffix=".tmp") as temp_file:
+                        original = args["path"]
+                        temp_path = temp_file.name
+                        shutil.copy2(original, temp_path)
 
-                    if status == "accept":
-                        res = {"status": "okay", "code": args["content"]}
-                        tc_content = "User accepted the write"
-                    elif status == "edit":
-                        res = {"status": "okay_with_edits", "code": args["content"]}
-                        tc_content = "User accepted the write, but also applied some of their own changes"
-                    elif status == "complete":
-                        res = {"status": "complete", "code": args["content"]}
-                        tc_content = "User accepted the write, and task was marked as complete"
-                    elif status == "revert":
-                        res = {"status": "revert", "code": None}
-                        tc_content = "User rejected the write and decided to revert all changes"
-                    elif status == "feedback":
-                        info_message = (
-                            f"After reviewing your changes, listed here:\n{args["content"]}, I want "
-                            f"to offer some feedback: {feedback}\n\nIf this feedback confuses you, use "
-                            f"the 'read_file' tool on {path} to regather necessary context and think "
-                            "about it again. Consider this feedback alongside your other changes. "
-                            "Make a concise acknowledgement of the feedback, including how you will try "
-                            "to apply it, and then work on your next proposal with this in mind. Make "
-                            "sure your next change stays within the scope of the task\n"
+                        status, feedback = handle_write_file_user_interaction(
+                            client, model, assistant, messages + task_messages,
+                            original, args["content"], TOOLS
                         )
-                        tc_content = "User rejected the write, but offered feedback to help refine the next try"
-                    else:
-                        info_message = (
-                            "I am rejecting your proposal, but have no feedback to offer. Think "
-                            "about common fixes that might make the code more robust. If you are "
-                            "unable to come up with meaningfully different code, you may propose the "
-                            "same changes alongside a question about what I want to do differently. "
-                            f"You may use the 'read_file' tool on {path} to regather context. Make "
-                            "sure that your next proposal stays within the scope of the task. Your "
-                            f"previous proposal code is shown here:\n{args["content"]}\n"
-                        )
-                        tc_content = "User rejected the write with no feedback"
-                    
+
+                        if status == "accept":
+                            res = {"status": "okay", "code": args["content"]}
+                            tc_content = "User accepted the write"
+                        elif status == "edit":
+                            res = {"status": "okay_with_edits", "code": args["content"]}
+                            tc_content = "User accepted the write, but also applied some of their own changes"
+                        elif status == "complete":
+                            res = {"status": "complete", "code": args["content"]}
+                            tc_content = "User accepted the write, and task was marked as complete"
+                        elif status == "revert":
+                            res = {"status": "revert", "code": None}
+                            tc_content = "User rejected the write and decided to revert all changes"
+                        elif status == "feedback":
+                            shutil.copy2(temp_path, original)
+                            user_message = feedback
+                            system_message = (
+                                "After reviewing your changes, the user has rejected your proposal and restored "
+                                "the original file. Make a concise acknoledgement of their feedback, then using "
+                                "the feedback, revise your approach, and start working again on this proposal. "
+                                "Remember to stay within the scope of the task, and if you need to regather "
+                                "the file contents or other context, use the 'read_file' tool.\n"
+                            )
+                            tc_content = "User rejected the write, but offered feedback to help refine the next try"
+                        else:
+                            shutil.copy2(temp_path, original)
+                            system_message = (
+                                "After reviewing your changes, the user rejected your proposal and "
+                                "restored the original file, but they have no feedback to offer. Use the "
+                                "'read_file' tool to regather context. If you are unable to come up with "
+                                "meaningfully different code, you may propose the same changes alongside "
+                                "a question about what they want to do differently. Make sure your next "
+                                "proposal stays within the scope of the task.\n"
+                            )
+                            tc_content = "User rejected the write with no feedback"
+                        
                     # store tool result
                     tool_messages_for_model.append({
                         "role": "tool",
@@ -286,7 +293,7 @@ def run_tool_loop(client, model, messages, task_messages, path, assistant="AI"):
                         res = {"status": "complete", "code": last_modified_code}
                     elif user_response["status"] == "rejected":
                         # User rejected, AI needs to process feedback
-                        info_message = (
+                        user_message = (
                             "I do not agree that the task is complete. These are my thoughts on "
                             f"the state of the task: '{user_response["message"]}'\n\n Consider my "
                             "feedback and how it affects the task. If you still believe the task "
@@ -304,7 +311,7 @@ def run_tool_loop(client, model, messages, task_messages, path, assistant="AI"):
                         "tool_call_id": tc.id,
                         "content": "Requesting help so that I can continue",
                     })
-                    info_message = input(
+                    user_message = input(
                         f"{assistant}: I am currently unsure of what to do. I require "
                         "guidance about what you want in this task/increment to continue "
                         "working (Enter guidance): "
@@ -323,8 +330,10 @@ def run_tool_loop(client, model, messages, task_messages, path, assistant="AI"):
             
             # Append all collected tool messages to the main messages list
             task_messages.extend(tool_messages_for_model)
-            if info_message:
-                task_messages.append({"role": "user", "content": info_message})
+            if user_message:
+                task_messages.append({"role": "user", "content": user_message})
+            if system_message:
+                task_messages.append({"role": "system", "content": system_message})
             # AI made tool calls, and none of them resulted in a terminal state (write_file accepted, complete, revert, exit)
             # So, the AI should continue its thought process in the next iteration.
             continue
