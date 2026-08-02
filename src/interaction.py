@@ -148,7 +148,7 @@ def handle_write_file_user_interaction(client, model, assistant, messages, path,
             else:
                 # ask user if they want to override
                 while True:
-                    override = input("Would you still like to complete the task (y[es] | n[o]): ")
+                    override = input("Would you still like to complete the task (y[es] | n[o]): ").lower()
                     if override in ["y", "yes"]:
                         return "complete", None
                     elif override in ["n", "no"]:

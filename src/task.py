@@ -104,8 +104,27 @@ def task_loop(client, model, messages, assistant):
     task_messages.append({"role": "system", "content": proposal_message})
 
     # allow model to create a plan and divide work into this task and potential future tasks
-    path, refine_messages = refine_prompt(client, model, messages + task_messages, assistant)
-    task_messages.extend(refine_messages)
+    path = None
+    end_phase = False
+    while not end_phase:
+        path, refine_messages = refine_prompt(client, model, messages + task_messages, assistant)
+        task_messages.extend(refine_messages)
+        while True:
+            ready = input("Start developing with this plan? (y[es] | n[o] | s[top] | e[xit]/q[uit]): ").lower()
+            if ready in ["y", "yes"]:
+                end_phase = True
+                break
+            elif ready in ["n", "no"]:
+                user_input = input("Describe how would you like to change the plan: ")
+                user_input += "\nUse the 'finalize_scope' tool when you feel reeady to start again.\n"
+                task_messages.append({"role": "user", "content": user_input})
+                break
+            elif ready in ["s", "stop"]:
+                return "revert", None
+            elif ready in ["e", "exit", "q", "quit"]:
+                return "exit", None
+            else:
+                print("Invalid choice")
 
     # tell ai to start
     start_message = (
@@ -158,6 +177,6 @@ def task_loop(client, model, messages, assistant):
             task_messages.append({"role": "system", "content": completion_message})
             return "success", task_messages
         elif status == "revert":
-            return "revert", task_messages
+            return "revert", None
         else:
-            return "exit", task_messages
+            return "exit", None
